@@ -773,6 +773,16 @@ def init_db() -> None:
                     "VALUES(?,?,?,'super_admin',NULL) ON CONFLICT(username) DO NOTHING",
                     (super_username, generate_password_hash(super_password), "المدير العام"),
                 )
+            # استعادة الدخول: متغير اختياري يعيد تعيين كلمة مرور المدير عند كل إقلاع،
+            # حتى لو نُسيت كلمة المرور الأصلية أو تغيّرت. لا يمس أي بيانات أخرى.
+            recovery = os.environ.get("ADMIN_RECOVERY_PASSWORD", "").strip()
+            if len(recovery) >= 12:
+                rec_user = os.environ.get("INITIAL_ADMIN_USERNAME", "admin").strip() or "admin"
+                conn.execute(
+                    "UPDATE users SET password_hash=?, active=1 "
+                    "WHERE username=? AND role IN ('admin','super_admin')",
+                    (generate_password_hash(recovery), rec_user),
+                )
             conn.commit()
         finally:
             conn.close()

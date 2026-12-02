@@ -18,3 +18,5 @@ services:
         value: مدير النظام
       - key: INITIAL_ADMIN_PASSWORD
         sync: false
+      - key: ADMIN_RECOVERY_PASSWORD
+        sync: false
