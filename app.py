@@ -773,16 +773,6 @@ def init_db() -> None:
                     "VALUES(?,?,?,'super_admin',NULL) ON CONFLICT(username) DO NOTHING",
                     (super_username, generate_password_hash(super_password), "المدير العام"),
                 )
-            # استعادة الدخول: متغير اختياري يعيد تعيين كلمة مرور المدير عند كل إقلاع،
-            # حتى لو نُسيت كلمة المرور الأصلية أو تغيّرت. لا يمس أي بيانات أخرى.
-            recovery = os.environ.get("ADMIN_RECOVERY_PASSWORD", "").strip()
-            if len(recovery) >= 12:
-                rec_user = os.environ.get("INITIAL_ADMIN_USERNAME", "admin").strip() or "admin"
-                conn.execute(
-                    "UPDATE users SET password_hash=?, active=1 "
-                    "WHERE username=? AND role IN ('admin','super_admin')",
-                    (generate_password_hash(recovery), rec_user),
-                )
             conn.commit()
         finally:
             conn.close()
@@ -917,6 +907,21 @@ def bootstrap_database(attempts: int = 5) -> None:
     for attempt in range(attempts):
         try:
             init_db()
+            # استعادة الدخول: متغير اختياني يعيد تعيين كلمة مرور المدير عند كل إقلاع،
+            # ويعمل في الوضعين المحلي (SQLite) والمنشور (Supabase).
+            recovery = os.environ.get("ADMIN_RECOVERY_PASSWORD", "").strip()
+            if len(recovery) >= 12:
+                rec_user = os.environ.get("INITIAL_ADMIN_USERNAME", "admin").strip() or "admin"
+                conn = PostgresConnection(DATABASE_URL) if DATABASE_URL else sqlite3.connect(DB_PATH, timeout=20)
+                try:
+                    conn.execute(
+                        "UPDATE users SET password_hash=?, active=1 "
+                        "WHERE username=? AND role IN ('admin','super_admin')",
+                        (generate_password_hash(recovery), rec_user),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
             return
         except (sqlite3.OperationalError, psycopg.OperationalError) as exc:
             # Another worker (or a concurrent start) may be creating the schema.
