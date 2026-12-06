@@ -879,6 +879,231 @@ def api_create_order() -> Any:
     return jsonify({"ok": True, **result})
 
 
+def _sync_orders_batch(orders: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """مزامنة دفعة طلبات بكفاءة: استعلامات مرجعية واحدة للدفعة كلها،
+    وإدراج جماعي واحد، بدل 10-12 رحلة قاعدة بيانات لكل طلب منفرد.
+    تُرجع نتيجة لكل طلب بنفس ترتيب الإدخال (نفس صيغة _create_order_payload)."""
+    from app import employee_shift_warnings, get_db, safe_date
+
+    db = get_db()
+    company_id = int(g.api_user["company_id"])
+    user = g.get("api_user")
+    user_id = user["id"] if user else None
+
+    results: list[dict[str, Any] | None] = [None] * len(orders)
+
+    def norm_code(raw: Any) -> str:
+        return _normalize_code(raw)
+
+    # 1) تحقق واحد من التكرار لكل client_uuid في الدفعة.
+    uuids = [str(o.get("client_uuid", "")).strip() for o in orders if isinstance(o, dict)]
+    uuids = [u for u in uuids if u]
+    existing: dict[str, Any] = {}
+    for start in range(0, len(uuids), 200):
+        chunk = uuids[start:start + 200]
+        marks = ",".join("?" for _ in chunk)
+        rows = db.execute(
+            f"SELECT id, reference, client_uuid FROM laundry_orders "
+            f"WHERE company_id=? AND client_uuid IN ({marks})",
+            (company_id, *chunk),
+        ).fetchall()
+        for row in rows:
+            existing[row["client_uuid"]] = row
+
+    # 2) تجميع الموظفين والأصناف المطلوبة ثم جلبها باستعلام واحد لكل نوع.
+    emp_ids: set[int] = set()
+    emp_codes: set[str] = set()
+    item_ids: set[int] = set()
+    for raw in orders:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            eid = int(raw.get("employee_id") or 0)
+        except (TypeError, ValueError):
+            eid = 0
+        if eid > 0:
+            emp_ids.add(eid)
+        code = norm_code(raw.get("employee_code"))
+        if code:
+            emp_codes.add(code)
+        for line in raw.get("items") or []:
+            try:
+                item_ids.add(int(line.get("service_item_id")))
+            except (TypeError, ValueError):
+                pass
+
+    employees_by_id: dict[int, Any] = {}
+    employees_by_code: dict[str, Any] = {}
+    if emp_ids or emp_codes:
+        clauses = []
+        params: list[Any] = [company_id]
+        if emp_ids:
+            clauses.append("id IN (" + ",".join("?" for _ in emp_ids) + ")")
+            params.extend(sorted(emp_ids))
+        if emp_codes:
+            clauses.append("employee_code IN (" + ",".join("?" for _ in emp_codes) + ")")
+            params.extend(sorted(emp_codes))
+        for row in db.execute(
+            f"SELECT * FROM employees WHERE company_id=? AND active=1 AND ({' OR '.join(clauses)})",
+            tuple(params),
+        ).fetchall():
+            employees_by_id[int(row["id"])] = row
+            employees_by_code[str(row["employee_code"])] = row
+
+    items_by_id: dict[int, Any] = {}
+    if item_ids:
+        marks = ",".join("?" for _ in item_ids)
+        for row in db.execute(
+            f"SELECT * FROM service_items WHERE company_id=? AND active=1 AND id IN ({marks})",
+            (company_id, *sorted(item_ids)),
+        ).fetchall():
+            items_by_id[int(row["id"])] = row
+
+    # 3) تحقق من كل طلب وبناء قائمة الإدراج.
+    to_insert: list[dict[str, Any]] = []
+    for idx, raw in enumerate(orders):
+        if not isinstance(raw, dict):
+            results[idx] = {"client_uuid": "", "status": "error", "error": "صيغة الطلب غير صحيحة."}
+            continue
+        client_uuid = str(raw.get("client_uuid", "")).strip()
+        if client_uuid and client_uuid in existing:
+            row = existing[client_uuid]
+            results[idx] = {"client_uuid": client_uuid, "status": "duplicate", "order_id": row["id"], "reference": row["reference"]}
+            continue
+        if not client_uuid:
+            # بلا معرّف عميل لا يمكن مطابقة النتيجة: يُعالج بالمسار الفردي المعتاد.
+            results[idx] = _create_order_payload(raw)
+            continue
+        employee = None
+        try:
+            eid = int(raw.get("employee_id") or 0)
+        except (TypeError, ValueError):
+            eid = 0
+        if eid > 0:
+            employee = employees_by_id.get(eid)
+        if not employee:
+            employee = employees_by_code.get(norm_code(raw.get("employee_code")))
+        if not employee:
+            results[idx] = {"client_uuid": client_uuid, "status": "error", "error": "اختر موظفاً فعالاً من قاعدة البيانات."}
+            continue
+        service_date = safe_date(str(raw.get("service_date", "")), "")
+        if not service_date:
+            results[idx] = {"client_uuid": client_uuid, "status": "error", "error": "أدخل تاريخ الخدمة بشكل صحيح."}
+            continue
+        person_name = str(raw.get("person_name", "")).strip()
+        if employee["person_type"] == "general" and not person_name:
+            results[idx] = {"client_uuid": client_uuid, "status": "error", "error": "للسجل العام، اكتب اسم الزائر أو الضيف الفعلي."}
+            continue
+        line_data: list[tuple[Any, float]] = []
+        bad_line = False
+        for line in raw.get("items") or []:
+            try:
+                qty = float(line.get("quantity"))
+                item_id = int(line.get("service_item_id"))
+            except (ValueError, TypeError):
+                bad_line = True
+                break
+            item = items_by_id.get(item_id)
+            if not item or qty <= 0:
+                bad_line = True
+                break
+            line_data.append((item, qty))
+        if bad_line:
+            results[idx] = {"client_uuid": client_uuid, "status": "error", "error": "تحقق من الصنف والكمية؛ الكمية يجب أن تكون أكبر من صفر."}
+            continue
+        if not line_data:
+            results[idx] = {"client_uuid": client_uuid, "status": "error", "error": "أضف صنفاً واحداً على الأقل للطلب."}
+            continue
+        subtotal = sum(float(item["rate"]) * qty for item, qty in line_data)
+        to_insert.append({
+            "idx": idx,
+            "client_uuid": client_uuid,
+            "employee": employee,
+            "employee_id": int(employee["id"]),
+            "person_name": person_name,
+            "service_date": service_date,
+            "notes": str(raw.get("notes", "")).strip(),
+            "subtotal": subtotal,
+            "created_at": str(raw.get("created_at", "")).strip(),
+            "line_data": line_data,
+        })
+
+    if not to_insert:
+        return [r if r is not None else {"client_uuid": "", "status": "error", "error": "لم يُعالج الطلب."} for r in results]
+
+    # 4) إدراج جماعي (مع RETURNING) ثم مراجع وأصناف وcommit — 4 رحلات للدفعة كلها.
+    try:
+        inserted: dict[str, int] = {}
+        CHUNK = 30
+        for start in range(0, len(to_insert), CHUNK):
+            chunk = to_insert[start:start + CHUNK]
+            values = ",".join("(?,?,?,?,?, 'pending',?,?,?,COALESCE(?, CURRENT_TIMESTAMP))" for _ in chunk)
+            params: list[Any] = []
+            for o in chunk:
+                params.extend([
+                    company_id, o["employee_id"], o["person_name"], o["service_date"], o["notes"],
+                    o["subtotal"], user_id, o["client_uuid"], o["created_at"] or None,
+                ])
+            cursor = db.execute(
+                "INSERT INTO laundry_orders(company_id,employee_id,person_name,service_date,notes,status,subtotal,created_by,client_uuid,created_at) "
+                f"VALUES {values} RETURNING id, client_uuid",
+                tuple(params),
+            )
+            for row in cursor.fetchall():
+                inserted[row["client_uuid"]] = int(row["id"])
+        stamp = f"LND-{datetime.now():%y%m}-"
+        db.executemany(
+            "UPDATE laundry_orders SET reference=? WHERE id=?",
+            [(stamp + f"{oid:06d}", oid) for oid in inserted.values()],
+        )
+        item_rows: list[tuple[Any, ...]] = []
+        for o in to_insert:
+            oid = inserted.get(o["client_uuid"])
+            if oid is None:
+                continue
+            for item, qty in o["line_data"]:
+                rate = float(item["rate"])
+                item_rows.append((oid, item["id"], item["name"], item["unit"], qty, rate, rate * qty))
+        if item_rows:
+            db.executemany(
+                "INSERT INTO laundry_order_items(order_id,service_item_id,item_name,unit,quantity,unit_price,line_total) "
+                "VALUES(?,?,?,?,?,?,?)",
+                item_rows,
+            )
+        db.commit()
+        for o in to_insert:
+            oid = inserted.get(o["client_uuid"])
+            if oid is None:
+                results[o["idx"]] = {"client_uuid": o["client_uuid"], "status": "error", "error": "تعذر الحفظ."}
+                continue
+            results[o["idx"]] = {
+                "client_uuid": o["client_uuid"],
+                "status": "created",
+                "order_id": oid,
+                "reference": stamp + f"{oid:06d}",
+                "subtotal": o["subtotal"],
+                "warnings": employee_shift_warnings(o["employee"], o["service_date"]),
+            }
+    except (sqlite3.Error, psycopg.Error) as exc:
+        db.rollback()
+        # فشل جماعي: يُعاد كل طلب على حدة بدقة (مع تسجيل الناجح فقط).
+        for o in to_insert:
+            results[o["idx"]] = _create_order_payload({
+                "client_uuid": o["client_uuid"],
+                "employee_id": o["employee_id"],
+                "person_name": o["person_name"],
+                "service_date": o["service_date"],
+                "notes": o["notes"],
+                "created_at": o["created_at"],
+                "items": [
+                    {"service_item_id": item["id"], "quantity": qty}
+                    for item, qty in o["line_data"]
+                ],
+            })
+
+    return [r if r is not None else {"client_uuid": "", "status": "error", "error": "لم يُعالج الطلب."} for r in results]
+
+
 @bp.route("/api/sync/orders", methods=["POST"])
 @api_roles_required("admin", "contractor")
 def api_sync_orders() -> Any:
@@ -886,22 +1111,10 @@ def api_sync_orders() -> Any:
     orders = payload.get("orders") or []
     if not isinstance(orders, list):
         return _json_error("صيغة الطلبات غير صحيحة.", 400)
-    results: list[dict[str, Any]] = []
-    accepted = 0
-    duplicates = 0
-    failed = 0
-    for raw in orders:
-        if not isinstance(raw, dict):
-            failed += 1
-            continue
-        result = _create_order_payload(raw)
-        results.append(result)
-        if result.get("status") == "created":
-            accepted += 1
-        elif result.get("status") == "duplicate":
-            duplicates += 1
-        else:
-            failed += 1
+    results = _sync_orders_batch(orders)
+    accepted = sum(1 for r in results if r.get("status") == "created")
+    duplicates = sum(1 for r in results if r.get("status") == "duplicate")
+    failed = sum(1 for r in results if r.get("status") not in ("created", "duplicate"))
     return jsonify(
         {
             "ok": True,
