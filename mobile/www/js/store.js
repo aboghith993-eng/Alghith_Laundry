@@ -593,7 +593,9 @@ export async function syncOrders() {
   if (!state.queue.length) return { pushed: 0, failed: 0 };
   if (!isOnline()) return { pushed: 0, failed: 0, error: "لا يوجد اتصال بالإنترنت." };
   state.syncing = true;
-  const batch = state.queue.slice(0, 50).map((o) => ({
+  // دفعة صغيرة: كل طلب ≈ استعلامات متعددة على قاعدة البيانات البعيدة، ودفعة 50
+  // كانت تنتهي مهلتها على الخادم المجاني فتفشل المزامنة كلها وتعيد بلا نهاية.
+  const batch = state.queue.slice(0, 10).map((o) => ({
     client_uuid: o.client_uuid,
     employee_id: o.employee_id || null,
     employee_code: o.employee_code,
