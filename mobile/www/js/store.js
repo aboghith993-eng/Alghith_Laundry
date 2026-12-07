@@ -593,44 +593,60 @@ export async function syncOrders() {
   if (!state.queue.length) return { pushed: 0, failed: 0 };
   if (!isOnline()) return { pushed: 0, failed: 0, error: "لا يوجد اتصال بالإنترنت." };
   state.syncing = true;
-  // حجم الدفعة: الخادم يعالج الدفعة الواحدة باستعلامات مجمّعة ثابتة العدد،
-  // فدفعة أكبر = مزامنة أسرع بدون مخاطرة بمهلة الخادم.
-  const batch = state.queue.slice(0, 25).map((o) => ({
-    client_uuid: o.client_uuid,
-    employee_id: o.employee_id || null,
-    employee_code: o.employee_code,
-    person_name: o.person_name || "",
-    service_date: o.service_date,
-    notes: o.notes || "",
-    created_at: o.created_at,
-    // الخادم يتوقّع مصفوفة أصناف، بينما نخزّنها محلياً ككائن مفهرس.
-    items: Object.entries(o.items || {}).map(([itemId, line]) => ({
-      service_item_id: Number(itemId),
-      quantity: Number(line.quantity || 0),
-    })),
-  }));
-  const res = await apiRequest("/api/sync/orders", { method: "POST", body: { orders: batch } });
+  state.lastError = "";
   let pushed = 0;
   let failed = 0;
-  if (res.ok && res.data && Array.isArray(res.data.results)) {
-    for (const result of res.data.results) {
-      updateOrderFromServer(result.client_uuid, result);
-      if (result.status === "created" || result.status === "duplicate") {
-        dequeueOrder(result.client_uuid);
-        pushed += 1;
-        // الخادم يعيد رقم الطلب فقط — نجلب تفاصيل الأصناف لتصبح معرّفاتها جاهزة للتسليم الجزئي.
-        if (result.order_id) {
-          await refreshOrderFromServer(result.order_id, result.client_uuid);
-        }
-      } else {
-        failed += 1;
+  try {
+    // تفريغ الطابور دفعةً بعد دفعة داخل نفس النداء بدل انتظار المؤقّت (حتى 250 طلباً).
+    for (let round = 0; round < 10; round++) {
+      if (!state.queue.length) break;
+      // حجم الدفعة: الخادم يعالج الدفعة الواحدة باستعلامات مجمّعة ثابتة العدد،
+      // فدفعة أكبر = مزامنة أسرع بدون مخاطرة بمهلة الخادم.
+      const batch = state.queue.slice(0, 25).map((o) => ({
+        client_uuid: o.client_uuid,
+        employee_id: o.employee_id || null,
+        employee_code: o.employee_code,
+        person_name: o.person_name || "",
+        service_date: o.service_date,
+        notes: o.notes || "",
+        created_at: o.created_at,
+        // الخادم يتوقّع مصفوفة أصناف، بينما نخزّنها محلياً ككائن مفهرس.
+        items: Object.entries(o.items || {}).map(([itemId, line]) => ({
+          service_item_id: Number(itemId),
+          quantity: Number(line.quantity || 0),
+        })),
+      }));
+      const res = await apiRequest("/api/sync/orders", { method: "POST", body: { orders: batch } });
+      if (!(res.ok && res.data && Array.isArray(res.data.results))) {
+        state.lastError = res.error || `فشلت المزامنة (${res.status}).`;
+        failed += batch.length;
+        break;
       }
+      let roundPushed = 0;
+      for (const result of res.data.results) {
+        updateOrderFromServer(result.client_uuid, result);
+        if (result.status === "created" || result.status === "duplicate") {
+          dequeueOrder(result.client_uuid);
+          pushed += 1;
+          roundPushed += 1;
+          // الطلب المكرر موجود أصلاً بتفاصيله على الخادم — لا داعي لإعادة جلبه.
+          // نجلب التفاصيل فقط للطلب الجديد أو إن كانت معرّفات الأصناف ناقصة محلياً.
+          const local = getOrderByUuid(result.client_uuid);
+          const needsDetails = !local || Object.values(local.items || {}).some((line) => line.id == null || line.id === "");
+          if (result.order_id && (result.status === "created" || needsDetails)) {
+            await refreshOrderFromServer(result.order_id, result.client_uuid);
+          }
+        } else {
+          failed += 1;
+        }
+      }
+      if (roundPushed === 0) break; // لا تقدّم — توقف بدل إعادة المحاولة بلا نهاية
     }
-  } else {
-    state.lastError = res.error || `فشلت المزامنة (${res.status}).`;
-    failed = batch.length;
+  } finally {
+    state.syncing = false;
   }
-  state.syncing = false;
+  // ما زال هناك طلبات معلقة (شبكة بطيئة أو خادم غير مستقر): نعيد المحاولة قريباً تلقائياً.
+  if (state.queue.length) scheduleFastRetry(5000);
   return { pushed, failed, error: state.lastError };
 }
 
@@ -1285,4 +1301,23 @@ export async function autoSync() {
     return null;
   }
   return syncEverything();
+}
+
+/* إعادة محاولة سريعة تلقائية عند بقاء طلبات معلقة — بدل انتظار المؤقّت الدوري. */
+let _fastRetryTimer = null;
+function scheduleFastRetry(delayMs = 5000) {
+  if (typeof window === "undefined" || _fastRetryTimer) return;
+  _fastRetryTimer = setTimeout(async () => {
+    _fastRetryTimer = null;
+    if (!isOnline() || !isOnlineSession()) return;
+    const pending = state.queue.length + state.actions.length + (state.serviceActions || []).length;
+    if (!pending) return;
+    try {
+      await autoSync();
+    } catch {
+      /* تُعاد المحاولة أدناه */
+    }
+    const remaining = state.queue.length + state.actions.length + (state.serviceActions || []).length;
+    if (remaining) scheduleFastRetry(Math.min(60000, delayMs * 2));
+  }, delayMs);
 }

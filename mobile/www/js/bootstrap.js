@@ -257,11 +257,20 @@ function bindGlobal() {
     render();
   });
 
+  // مزامنة فورية عند العودة إلى التطبيق (فتح الشاشة/إلغاء التصغير).
+  const syncOnResume = () => {
+    if (document.visibilityState === "visible" && isOnline() && hasSession()) {
+      autoSync().then(() => render()).catch(() => null);
+    }
+  };
+  document.addEventListener("visibilitychange", syncOnResume);
+  window.addEventListener("focus", syncOnResume);
+
   setInterval(() => {
     if (isOnline() && hasSession()) {
       autoSync().then(() => render());
     }
-  }, 45000);
+  }, 20000);
 }
 
 loadSession();
