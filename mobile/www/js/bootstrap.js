@@ -230,7 +230,7 @@ function bindGlobal() {
     if (e.target.closest("#home-sync, #btn-sync")) {
       const btn = e.target.closest("#home-sync, #btn-sync");
       btn.disabled = true;
-      syncEverything().then((res) => {
+      syncEverything({ forceSnapshot: true }).then((res) => {
         btn.disabled = false;
         if (res.snapshot?.ok) toast("تم تحديث البيانات.", "ok");
         else toast(res.snapshot?.error || "تعذر التحديث.", "err");

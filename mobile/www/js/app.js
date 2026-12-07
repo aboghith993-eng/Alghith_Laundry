@@ -1352,7 +1352,7 @@ function bindSettingsPage() {
   if (syncBtn) {
     syncBtn.addEventListener("click", async () => {
       syncBtn.disabled = true;
-      const result = await syncEverything();
+      const result = await syncEverything({ forceSnapshot: true });
       syncBtn.disabled = false;
       if (result.snapshot?.ok) toast("تم تحديث البيانات من الخادم.", "ok");
       else toast(result.snapshot?.error || "تعذر التحديث.", "err");

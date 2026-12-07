@@ -29,10 +29,30 @@ export const state = {
   lastError: "",
 };
 
+/* مفاتيح حرجة: يُحفظ لها إصدار سابق تلقائياً، وتُستعاد عند تلف الملف الأساسي. */
+const CRITICAL_KEYS = [KEY_QUEUE, KEY_ORDERS, KEY_ACTIONS, KEY_SERVICE_ACTIONS];
+const KEY_SAFETY = "ln_safety";
+const KEY_SAFETY_AT = "ln_safety_at";
+const SAFETY_INTERVAL_MS = 30 * 60 * 1000;
+const KEY_SNAPSHOT_AT = "ln_snap_at";
+
+function backupKey(key) {
+  return "ln_bak_" + key;
+}
+
 function load(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
+    if (raw) {
+      try {
+        return JSON.parse(raw);
+      } catch {
+        /* الملف الأساسي تالف — نجرب النسخة الاحتياطية */
+      }
+    }
+    const bak = localStorage.getItem(backupKey(key));
+    if (bak) return JSON.parse(bak);
+    return fallback;
   } catch {
     return fallback;
   }
@@ -40,9 +60,35 @@ function load(key, fallback) {
 
 function save(key, value) {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    const serialized = JSON.stringify(value);
+    if (CRITICAL_KEYS.includes(key)) {
+      const current = localStorage.getItem(key);
+      // نحتفظ بالنسخة السابقة قبل الكتابة (حماية من كتابة جزئية أو حذف خاطئ).
+      if (current && current !== serialized) localStorage.setItem(backupKey(key), current);
+    }
+    localStorage.setItem(key, serialized);
+    if (CRITICAL_KEYS.includes(key)) writeSafetyBackup();
   } catch {
     /* التخزين ممتلئ أو معطّل */
+  }
+}
+
+/* نسخة أمان موحّدة لكل العمل غير المُرسل (كل 30 دقيقة كحد أقصى). */
+function writeSafetyBackup() {
+  try {
+    const pending = state.queue.length + state.actions.length + state.serviceActions.length;
+    if (!pending) return;
+    const last = Number(localStorage.getItem(KEY_SAFETY_AT) || 0);
+    if (Date.now() - last < SAFETY_INTERVAL_MS) return;
+    localStorage.setItem(KEY_SAFETY, JSON.stringify({
+      at: new Date().toISOString(),
+      queue: state.queue,
+      actions: state.actions,
+      serviceActions: state.serviceActions,
+    }));
+    localStorage.setItem(KEY_SAFETY_AT, String(Date.now()));
+  } catch {
+    /* تجاهل */
   }
 }
 
@@ -438,17 +484,26 @@ export function resetUserPassword(id, password) {
   return userMutation(`/api/users/${id}/reset`, { method: "POST", body: { password } });
 }
 
-export async function syncSnapshotFromServer() {
+const SNAPSHOT_MAX_AGE_MS = 10 * 60 * 1000;
+
+export async function syncSnapshotFromServer(options = {}) {
+  // نسخة البيانات كبيرة (~637KB)؛ لا نعيد تنزيلها في كل مزامنة تلقائية إن كانت حديثة.
+  const lastAt = Number(localStorage.getItem(KEY_SNAPSHOT_AT) || 0);
+  if (!options.force && state.snapshot && Date.now() - lastAt < SNAPSHOT_MAX_AGE_MS) {
+    return { ok: true, cached: true, built_at: state.snapshot.built_at, counts: state.snapshot.counts };
+  }
   const res = await apiRequest("/api/mobile/snapshot", { auth: true });
   if (!res.ok) {
     const alt = await apiRequest("/api/sync/snapshot", { auth: true });
     if (alt.ok && alt.data && Array.isArray(alt.data.employees)) {
       storeSnapshot(alt.data);
+      localStorage.setItem(KEY_SNAPSHOT_AT, String(Date.now()));
       return { ok: true, built_at: alt.data.built_at, counts: alt.data.counts };
     }
   }
   if (res.ok && res.data && Array.isArray(res.data.employees)) {
     storeSnapshot(res.data);
+    localStorage.setItem(KEY_SNAPSHOT_AT, String(Date.now()));
     return { ok: true, built_at: res.data.built_at, counts: res.data.counts };
   }
   if (res.status === 401) return { ok: false, error: "انتهت الجلسة. سجّل الدخول مجدداً." };
@@ -650,8 +705,8 @@ export async function syncOrders() {
   return { pushed, failed, error: state.lastError };
 }
 
-export async function syncEverything() {
-  const snap = await syncSnapshotFromServer();
+export async function syncEverything(options = {}) {
+  const snap = await syncSnapshotFromServer(options);
   // الخدمات والإجراءات أولاً (لتحويل المعرّفات المؤقتة) ثم دفع الطلبات الجديدة.
   const actions = await syncActions();
   const orders = await syncOrders();
