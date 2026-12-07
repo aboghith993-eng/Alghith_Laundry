@@ -1214,10 +1214,15 @@ export async function syncActions() {
   const hasOrder = state.actions.length > 0;
   if (!hasService && !hasOrder) return { applied: 0, failed: 0 };
   if (!isOnline()) return { applied: 0, failed: 0, offline: true };
+  // منع دورتين متزامنتين (المؤقّت الدوري قد يبدأ أثناء دورة طويلة).
+  if (state.syncingActions) return { applied: 0, failed: 0, skipped: true };
+  state.syncingActions = true;
 
   let applied = 0;
   let failed = 0;
+  let sinceSave = 0;
   const errors = [];
+  try {
 
   /* الخدمات أولاً حتى تتوفر معرّفات الخادم قبل إرسال الطلبات التي تستخدمها. */
   if (hasService) {
@@ -1316,6 +1321,12 @@ export async function syncActions() {
       }
       if (res.ok || (action.type === "delete" && res.status === 404)) {
         applied += 1;
+        // إزالة فورية من المحفوظ: العداد ينخفض تدريجياً، ولا تضيع النتيجة لو أُغلق التطبيق.
+        state.actions = state.actions.filter((x) => x.client_uuid !== action.client_uuid);
+        if (++sinceSave >= 5) {
+          save(KEY_ACTIONS, state.actions);
+          sinceSave = 0;
+        }
         const order = findOrderForAction(action);
         if (action.type === "deliver") {
           updateLocalItemsFromServer(order, res.data?.items);
@@ -1343,6 +1354,9 @@ export async function syncActions() {
   }
 
   return { applied, failed, errors };
+  } finally {
+    state.syncingActions = false;
+  }
 }
 
 export async function autoSync() {
