@@ -20,3 +20,5 @@ services:
         sync: false
       - key: ADMIN_RECOVERY_PASSWORD
         sync: false
+      - key: BACKUP_TOKEN
+        sync: false

@@ -2158,6 +2158,76 @@ def api_users_companies() -> Any:
 
 
 # ---------------------------------------------------------------------------
+# النسخ الاحتياطي المؤتمت
+# ---------------------------------------------------------------------------
+
+
+@bp.route("/api/admin/backup/export", methods=["GET"])
+def api_backup_export() -> Any:
+    """تصدير كامل لقاعدة البيانات (JSON) لتخزينه نسخةً احتياطية يومية.
+
+    محمي بـ BACKUP_TOKEN (متغير بيئة على الخادم) حتى لا يعتمد على جلسة تنتهي.
+    """
+    import hmac
+    import json
+    import re
+
+    from flask import Response
+
+    from app import DATABASE_URL, get_db
+
+    expected = os.environ.get("BACKUP_TOKEN", "").strip()
+    if not expected:
+        return _json_error(
+            "النسخ الاحتياطي غير مفعّل: عيّن BACKUP_TOKEN في متغيرات بيئة الخادم.", 503
+        )
+    provided = request.headers.get("Authorization", "")
+    if not hmac.compare_digest(provided, f"Bearer {expected}"):
+        return _json_error("غير مصرح.", 401)
+
+    db = get_db()
+    if DATABASE_URL:
+        table_rows = db.execute(
+            "SELECT table_name AS name FROM information_schema.tables "
+            "WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY table_name"
+        ).fetchall()
+    else:
+        table_rows = db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+
+    tables: dict[str, Any] = {}
+    for row in table_rows:
+        try:
+            name = row["name"]
+        except (KeyError, IndexError, TypeError):
+            name = list(row.values())[0] if hasattr(row, "values") else row[0]
+        if not re.fullmatch(r"[A-Za-z0-9_]+", str(name)):
+            continue
+        rows = db.execute(f'SELECT * FROM "{name}"').fetchall()
+        out = []
+        for item in rows:
+            out.append(dict(item) if not isinstance(item, dict) else item)
+        tables[str(name)] = out
+
+    payload = {
+        "ok": True,
+        "app": "Laundry Management",
+        "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "database": "supabase-postgres" if DATABASE_URL else "sqlite",
+        "tables": tables,
+        "counts": {name: len(rows) for name, rows in tables.items()},
+    }
+    body = json.dumps(payload, ensure_ascii=False, default=str)
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return Response(
+        body,
+        mimetype="application/json",
+        headers={"Content-Disposition": f'attachment; filename="laundry-backup-{stamp}.json"'},
+    )
+
+
+# ---------------------------------------------------------------------------
 # تقرير غسيل سكن الموظفين
 # ---------------------------------------------------------------------------
 
