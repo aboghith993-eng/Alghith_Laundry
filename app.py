@@ -1093,6 +1093,23 @@ def order_items(order_id: int) -> list[Any]:
     ).fetchall()
 
 
+def order_items_bulk(order_ids: list[int]) -> dict[int, list[Any]]:
+    """أصناف عدة طلبات باستعلام واحد بدل استعلام لكل طلب (تسريع التقارير)."""
+    if not order_ids:
+        return {}
+    company_id = require_company_id()
+    marks = ",".join("?" for _ in order_ids)
+    rows = get_db().execute(
+        f"SELECT i.* FROM laundry_order_items i JOIN laundry_orders o ON o.id=i.order_id "
+        f"WHERE i.order_id IN ({marks}) AND o.company_id=? ORDER BY i.order_id, i.id",
+        (*order_ids, company_id),
+    ).fetchall()
+    grouped: dict[int, list[Any]] = {int(oid): [] for oid in order_ids}
+    for row in rows:
+        grouped.setdefault(int(row["order_id"]), []).append(row)
+    return grouped
+
+
 def order_items_with_received(order_id: int) -> list[dict[str, Any]]:
     """أصناف الطلب مع إجمالي الكمية المستلمة والكمية المتبقية للاستلام."""
     rows: list[dict[str, Any]] = []
@@ -2267,14 +2284,11 @@ def transaction_delete(order_id: int) -> Any:
 def reports() -> Any:
     where, params, start, end, status, fulfillment = order_filters()
     rows = order_query(where, tuple(params))
-    for row in rows:
-        row_items = order_items(row["id"])
-        # sqlite Row is immutable; keep the corresponding lines in a separate mapping in template.
-    lines = {row["id"]: order_items(row["id"]) for row in rows}
     approved_total = sum(float(r["subtotal"] or 0) for r in rows if r["status"] == "approved")
     pending_total = sum(float(r["subtotal"] or 0) for r in rows if r["status"] == "pending")
     rejected_total = sum(float(r["subtotal"] or 0) for r in rows if r["status"] == "rejected")
     order_ids = [row["id"] for row in rows]
+    lines = order_items_bulk(order_ids)
     summary = employee_item_summary(order_ids)
     service_type_totals = employee_item_summary(order_ids, group_by="service_type")
     return render_template("reports.html", orders=rows, lines=lines, date_from=start, date_to=end, status_filter=status, fulfillment_filter=fulfillment, q=request.args.get("q", ""), approved_total=approved_total, pending_total=pending_total, rejected_total=rejected_total, summary=summary, service_type_totals=service_type_totals)
@@ -2288,11 +2302,12 @@ def report_export() -> Any:
 
     where, params, from_date, to_date, status_filter, fulfillment_filter = order_filters()
     orders = [dict(row) for row in order_query(where, tuple(params))]
-    items_by_order = {
-        int(order["id"]): [dict(item) for item in order_items(int(order["id"]))]
-        for order in orders
-    }
     order_ids = [int(order["id"]) for order in orders]
+    bulk_items = order_items_bulk(order_ids)
+    items_by_order = {
+        oid: [dict(item) for item in bulk_items.get(oid, [])]
+        for oid in order_ids
+    }
     payload = {
         "company_name": get_setting("company_name", DEFAULT_COMPANY_NAME),
         "currency": get_setting("currency", "ريال يمني"),
