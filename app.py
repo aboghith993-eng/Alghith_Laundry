@@ -2319,7 +2319,6 @@ def reports() -> Any:
     approved_total = sum(float(r["subtotal"] or 0) for r in rows if r["status"] == "approved")
     order_ids = [row["id"] for row in rows]
     lines = order_items_bulk(order_ids)
-    service_type_totals = employee_item_summary(order_ids, group_by="service_type")
     return render_template(
         "reports.html",
         orders=rows,
@@ -2331,7 +2330,6 @@ def reports() -> Any:
         q=request.args.get("q", ""),
         approved_total=approved_total,
         department_summary=department_summary(rows),
-        service_type_totals=service_type_totals,
     )
 
 
@@ -2367,7 +2365,6 @@ def report_export() -> Any:
         "orders": orders,
         "items_by_order": items_by_order,
         "department_summary": department_summary(orders),
-        "service_summary": employee_item_summary(order_ids, group_by="service_type"),
         "totals": {
             "approved": sum(float(o.get("subtotal") or 0) for o in orders if o["status"] == "approved"),
         },
@@ -2390,6 +2387,14 @@ def report_export() -> Any:
 
     output = io.StringIO(newline="")
     writer = csv.writer(output)
+    # خلاصة الإدارات في بداية الكشف قبل تفاصيل الطلبات.
+    writer.writerow(["خلاصة المستحقات حسب الإدارات"])
+    writer.writerow(["الإدارة", "عدد الطلبات", "طلبات معلقة", "إجمالي المعتمد"])
+    for entry in payload["department_summary"]["rows"]:
+        writer.writerow([entry["department"], entry["orders"], entry["pending"], entry["approved"]])
+    total = payload["department_summary"]["total"]
+    writer.writerow(["الإجمالي", total["orders"], total["pending"], total["approved"]])
+    writer.writerow([])
     writer.writerow(["رقم الطلب", "التاريخ", "رقم الموظف", "الاسم", "الشركة", "القسم", "الصنف", "الكمية", "المستلم", "المتبقي", "الوحدة", "سعر الوحدة", "الإجمالي", "الحالة", "التسليم", "مستلم الأصناف", "وقت الاستلام", "مدخل الطلب", "المعتمد", "ملاحظات"])
     for order in orders:
         for item in items_by_order[int(order["id"])]:
@@ -2409,13 +2414,6 @@ def report_export() -> Any:
                 order.get("receiver_name") or "", order.get("received_at") or "",
                 order["creator_name"], order["confirmer_name"] or "", order["notes"],
             ])
-    writer.writerow([])
-    writer.writerow(["خلاصة المستحقات حسب الإدارات"])
-    writer.writerow(["الإدارة", "عدد الطلبات", "طلبات معلقة", "إجمالي المعتمد"])
-    for entry in payload["department_summary"]["rows"]:
-        writer.writerow([entry["department"], entry["orders"], entry["pending"], entry["approved"]])
-    total = payload["department_summary"]["total"]
-    writer.writerow(["الإجمالي", total["orders"], total["pending"], total["approved"]])
     writer.writerow([])
     writer.writerow(["الفترة", from_date, "إلى", to_date, "العملة", payload["currency"]])
     writer.writerow(["إجمالي المعتمد", payload["totals"]["approved"]])

@@ -163,7 +163,6 @@ def build_xlsx(payload: dict[str, Any]) -> bytes:
     collected = _collect(payload)
     orders = payload.get("orders") or []
     department_summary = payload.get("department_summary") or {"rows": [], "total": {}}
-    service_summary = payload.get("service_summary") or {"columns": [], "rows": []}
 
     wb = Workbook()
     header_fill = PatternFill("solid", fgColor="123B35")
@@ -188,8 +187,51 @@ def build_xlsx(payload: dict[str, Any]) -> bytes:
         ws.sheet_view.rightToLeft = True
         return 3
 
-    orders_sheet = wb.active
-    orders_sheet.title = "الطلبات"
+    def department_sheet(ws: Any) -> None:
+        """خلاصة المستحقات حسب الإدارات — تظهر أولاً في بداية ملف Excel."""
+        ws.sheet_view.rightToLeft = True
+        headers2 = ["الإدارة", "عدد الطلبات", "طلبات معلقة", "إجمالي المعتمد"]
+        title_row = write_title(
+            ws, f"{payload.get('company_name') or ''} — خلاصة المستحقات حسب الإدارات", len(headers2)
+        )
+        for index, header in enumerate(headers2, start=1):
+            cell = ws.cell(row=title_row, column=index, value=header)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = center
+            cell.border = border
+        current = title_row
+        for entry in department_summary.get("rows") or []:
+            current += 1
+            values = [
+                entry.get("department") or "",
+                entry.get("orders") or 0,
+                entry.get("pending") or 0,
+                entry.get("approved") or 0,
+            ]
+            for index, value in enumerate(values, start=1):
+                cell = ws.cell(row=current, column=index, value=value)
+                cell.border = border
+                cell.alignment = right if index == 1 else center
+            ws.cell(row=current, column=4).number_format = "#,##0.00"
+        total = department_summary.get("total") or {}
+        current += 1
+        values = ["الإجمالي", total.get("orders") or 0, total.get("pending") or 0, total.get("approved") or 0]
+        for index, value in enumerate(values, start=1):
+            cell = ws.cell(row=current, column=index, value=value)
+            cell.font = Font(bold=True)
+            cell.border = border
+            cell.alignment = right if index == 1 else center
+        ws.cell(row=current, column=4).number_format = "#,##0.00"
+        ws.column_dimensions["A"].width = 28
+        for idx in range(2, 5):
+            ws.column_dimensions[get_column_letter(idx)].width = 14
+        ws.freeze_panes = ws.cell(row=title_row + 1, column=1)
+
+    department_sheet(wb.active)
+    wb.active.title = "ملخص الإدارات"
+
+    orders_sheet = wb.create_sheet("الطلبات")
     headers = [
         "رقم الطلب",
         "التاريخ",
@@ -265,77 +307,6 @@ def build_xlsx(payload: dict[str, Any]) -> bytes:
     for offset, (label, value) in enumerate(_totals_lines(payload), start=1):
         orders_sheet.cell(row=totals_row + offset, column=1, value=label).font = Font(bold=True)
         orders_sheet.cell(row=totals_row + offset, column=2, value=value)
-
-    def summary_sheet(name: str, data: dict[str, Any], label_header: str) -> None:
-        ws = wb.create_sheet(name)
-        columns = data.get("columns") or []
-        rows = data.get("rows") or []
-        headers2 = [label_header, "نوع الخدمة"] + columns + ["إجمالي الكمية"]
-        title_row = write_title(ws, f"{payload.get('company_name') or ''} — {name}", len(headers2))
-        for index, header in enumerate(headers2, start=1):
-            cell = ws.cell(row=title_row, column=index, value=header)
-            cell.fill = header_fill
-            cell.font = header_font
-            cell.alignment = center
-            cell.border = border
-        current = title_row
-        for entry in rows:
-            current += 1
-            values = [entry.get("employee_name") or entry.get("label") or "", entry.get("service_type") or ""]
-            values += [entry["quantities"].get(item, 0) or "" for item in columns]
-            values.append(entry.get("total") or 0)
-            for index, value in enumerate(values, start=1):
-                ws.cell(row=current, column=index, value=value)
-            style_row(ws, current, len(headers2))
-        ws.column_dimensions["A"].width = 26
-        ws.column_dimensions["B"].width = 14
-        for index in range(3, len(headers2) + 1):
-            ws.column_dimensions[get_column_letter(index)].width = 12
-        ws.freeze_panes = ws.cell(row=title_row + 1, column=1)
-
-    def department_sheet() -> None:
-        ws = wb.create_sheet("ملخص الإدارات")
-        ws.sheet_view.rightToLeft = True
-        headers2 = ["الإدارة", "عدد الطلبات", "طلبات معلقة", "إجمالي المعتمد"]
-        title_row = write_title(
-            ws, f"{payload.get('company_name') or ''} — خلاصة المستحقات حسب الإدارات", len(headers2)
-        )
-        for index, header in enumerate(headers2, start=1):
-            cell = ws.cell(row=title_row, column=index, value=header)
-            cell.fill = header_fill
-            cell.font = header_font
-            cell.alignment = center
-            cell.border = border
-        current = title_row
-        for entry in department_summary.get("rows") or []:
-            current += 1
-            values = [
-                entry.get("department") or "",
-                entry.get("orders") or 0,
-                entry.get("pending") or 0,
-                entry.get("approved") or 0,
-            ]
-            for index, value in enumerate(values, start=1):
-                cell = ws.cell(row=current, column=index, value=value)
-                cell.border = border
-                cell.alignment = right if index == 1 else center
-            ws.cell(row=current, column=4).number_format = "#,##0.00"
-        total = department_summary.get("total") or {}
-        current += 1
-        values = ["الإجمالي", total.get("orders") or 0, total.get("pending") or 0, total.get("approved") or 0]
-        for index, value in enumerate(values, start=1):
-            cell = ws.cell(row=current, column=index, value=value)
-            cell.font = Font(bold=True)
-            cell.border = border
-            cell.alignment = right if index == 1 else center
-        ws.cell(row=current, column=4).number_format = "#,##0.00"
-        ws.column_dimensions["A"].width = 28
-        for idx in range(2, 5):
-            ws.column_dimensions[get_column_letter(idx)].width = 14
-        ws.freeze_panes = ws.cell(row=title_row + 1, column=1)
-
-    department_sheet()
-    summary_sheet("ملخص أنواع الخدمة", service_summary, "نوع الخدمة")
 
     orders_meta = wb.create_sheet("بيانات التقرير")
     orders_meta.sheet_view.rightToLeft = True
@@ -419,18 +390,25 @@ def build_pdf(payload: dict[str, Any]) -> bytes:
     pdf.ln(2)
 
     write_line("خلاصة المستحقات حسب الإدارات", 11, bold=True)
-    dept_headers = ["الإدارة", "عدد الطلبات", "إجمالي المعتمد"]
+    dept_headers = ["الإدارة", "عدد الطلبات", "طلبات معلقة", "إجمالي المعتمد"]
     dept_rows = [
-        [entry.get("department") or "", str(entry.get("orders") or 0), _money(entry.get("approved"))]
+        [
+            entry.get("department") or "",
+            str(entry.get("orders") or 0),
+            str(entry.get("pending") or 0),
+            _money(entry.get("approved")),
+        ]
         for entry in department_summary.get("rows") or []
     ]
     total = department_summary.get("total") or {}
-    dept_rows.append(["الإجمالي", str(total.get("orders") or 0), _money(total.get("approved"))])
+    dept_rows.append(
+        ["الإجمالي", str(total.get("orders") or 0), str(total.get("pending") or 0), _money(total.get("approved"))]
+    )
     table(
         dept_headers,
-        dept_rows or [["لا توجد بيانات", "", ""]],
-        [page_width * 0.5, page_width * 0.2, page_width * 0.3],
-        aligns=["R", "C", "C"],
+        dept_rows or [["لا توجد بيانات", "", "", ""]],
+        [page_width * 0.4, page_width * 0.18, page_width * 0.18, page_width * 0.24],
+        aligns=["R", "C", "C", "C"],
         font_size=8,
         row_height=6.6,
     )

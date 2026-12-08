@@ -1864,7 +1864,6 @@ def api_reports() -> Any:
     rejected_total = sum(float(o.get("subtotal") or 0) for o in orders if o["status"] == "rejected")
     order_ids = [o["id"] for o in orders]
     summary = employee_item_summary(order_ids)
-    service_type_totals = employee_item_summary(order_ids, group_by="service_type")
     return jsonify(
         {
             "ok": True,
@@ -1873,7 +1872,6 @@ def api_reports() -> Any:
             "pending_total": pending_total,
             "rejected_total": rejected_total,
             "summary": summary,
-            "service_type_totals": service_type_totals,
             "settings": _settings_map(),
         }
     )
@@ -2389,11 +2387,9 @@ def api_report_export() -> Any:
     search = request.args.get("q", "").strip()
     orders = _filter_orders(from_date, to_date, status, search, fulfillment)
     items_by_order = {int(order["id"]): _rows_to_dicts(order_items(int(order["id"]))) for order in orders}
-    from app import employee_item_summary
+    from app import department_summary
 
     order_ids = [int(order["id"]) for order in orders]
-    summary = employee_item_summary(order_ids)
-    service_summary = employee_item_summary(order_ids, group_by="service_type")
     totals = {
         "approved": sum(float(o.get("subtotal") or 0) for o in orders if o["status"] == "approved"),
         "pending": sum(float(o.get("subtotal") or 0) for o in orders if o["status"] == "pending"),
@@ -2409,8 +2405,7 @@ def api_report_export() -> Any:
         "fulfillment": fulfillment,
         "orders": orders,
         "items_by_order": items_by_order,
-        "summary": summary,
-        "service_summary": service_summary,
+        "department_summary": department_summary(orders),
         "totals": totals,
     }
     stamp = f"{from_date or 'all'}-{to_date or 'all'}"
