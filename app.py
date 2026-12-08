@@ -2202,6 +2202,45 @@ def transaction_confirm(order_id: int) -> Any:
     return redirect(url_for("transaction_detail", order_id=order_id))
 
 
+@app.route("/transactions/confirm-batch", methods=["POST"])
+@roles_required("admin", "supervisor")
+def transactions_confirm_batch() -> Any:
+    """اعتماد مجموعة طلبات من صفحة الطلبات (تحديد فردي أو الكل)."""
+    db = get_db()
+    company_id = require_company_id()
+    ids: list[int] = []
+    for raw in request.form.getlist("order_ids")[:500]:
+        try:
+            oid = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if oid > 0:
+            ids.append(oid)
+    if not ids:
+        flash("حدّد طلباً واحداً على الأقل للاعتماد.", "error")
+        return redirect(url_for("transactions", **request.args))
+    marks = ",".join("?" for _ in ids)
+    rows = db.execute(
+        f"SELECT id, status, fulfillment_status FROM laundry_orders WHERE company_id=? AND id IN ({marks})",
+        (company_id, *ids),
+    ).fetchall()
+    approvable = [int(r["id"]) for r in rows if r["status"] == "pending" and r["fulfillment_status"] == "delivered"]
+    skipped = len(ids) - len(approvable)
+    if approvable:
+        user = current_user()
+        db.executemany(
+            "UPDATE laundry_orders SET status='approved',confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP,rejection_reason='' "
+            "WHERE id=? AND company_id=? AND status='pending'",
+            [(user["id"], oid, company_id) for oid in approvable],
+        )
+        db.commit()
+    message = f"تم اعتماد {len(approvable)} طلباً."
+    if skipped:
+        message += f" تُخطّي {skipped} (غير مسلَّمة أو مراجَعة مسبقاً)."
+    flash(message, "success" if approvable else "error")
+    return redirect(url_for("transactions", **request.args))
+
+
 @app.route("/transactions/<int:order_id>/delete", methods=["POST"])
 @roles_required("admin", "contractor")
 def transaction_delete(order_id: int) -> Any:

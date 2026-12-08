@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% block title %}طلبات المغسلة | نظام مغسلة الشركة{% endblock %}
 {% block content %}
+{% set can_approve = current_user.role in ['admin','supervisor'] %}
 <div class="page-heading"><div><p class="eyebrow">سجل العمليات</p><h1>طلبات المغسلة</h1><p class="muted">كل عملية تسجل عند الاستلام، ثم يثبت المتعهد التسليم بعد الغسيل والكي قبل اعتماد مشرف السكن للمستحقات.</p></div><div class="heading-actions no-print">{% if current_user.role in ['admin','contractor'] %}<a class="btn btn-primary" href="{{ url_for('transaction_new') }}">＋ تسجيل طلب جديد</a>{% endif %}<a class="btn btn-outline" href="{{ url_for('transactions_export', format='pdf', **request.args) }}">تصدير PDF</a><a class="btn btn-outline" href="{{ url_for('transactions_export', format='xlsx', **request.args) }}">تصدير Excel</a><a class="btn btn-outline" href="{{ url_for('transactions_export', format='csv', **request.args) }}">تصدير CSV</a></div></div>
 <section class="panel">
   <form method="get" class="filter-bar transaction-filter">
@@ -9,10 +10,30 @@
     <label>حالة التسليم<select name="fulfillment"><option value="all" {% if fulfillment_filter=='all' %}selected{% endif %}>الكل</option><option value="received" {% if fulfillment_filter=='received' %}selected{% endif %}>لم يُسلَّم</option><option value="delivered" {% if fulfillment_filter=='delivered' %}selected{% endif %}>تم التسليم</option><option value="partial" {% if fulfillment_filter=='partial' %}selected{% endif %}>مستلم جزئياً</option></select></label>
     <label class="search-field">بحث<input name="q" value="{{ q }}" placeholder="رقم الطلب أو الموظف"></label><button class="btn btn-outline" type="submit">تطبيق</button><a class="btn btn-ghost" href="{{ url_for('transactions') }}">مسح</a>
   </form>
-  <div class="table-wrap"><table><thead><tr><th>رقم الطلب / التاريخ</th><th>الموظف أو المستفيد</th><th>الخدمات</th><th>القيمة</th><th>مدخل الطلب</th><th>الحالة</th><th></th></tr></thead><tbody>
-  {% for order in orders %}<tr><td><strong>{{ order.reference }}</strong><small class="cell-sub">{{ order.service_date }}</small></td><td>{{ order.person_name or order.employee_name }}<small class="cell-sub">{{ order.employee_code }} · {{ order.company or '—' }}</small></td><td><span class="cell-sub">{{ order.id }} · انقر على عرض للتفاصيل</span></td><td class="nowrap"><strong>{{ order.subtotal|money }}</strong><small class="cell-sub">{{ currency }}</small></td><td>{{ order.creator_name }}</td><td><span class="status status-{{ order.status }}">{{ {'pending':'بانتظار التأكيد','approved':'معتمد','rejected':'مرفوض'}[order.status] }}</span><small class="cell-sub">{{ 'تم التسليم' if order.fulfillment_status=='delivered' else 'لم يُسلّم بعد' }}</small></td><td><a class="btn btn-outline btn-small" href="{{ url_for('transaction_detail', order_id=order.id) }}">عرض التفاصيل</a></td></tr>
-  {% else %}<tr><td colspan="7"><div class="empty-state compact-empty"><span>▤</span><strong>لا توجد طلبات بهذه المواصفات</strong><p>غيّر الفترة أو حالة الطلب أو سجّل طلباً جديداً.</p></div></td></tr>{% endfor %}
+  {% if can_approve %}
+  <form method="post" action="{{ url_for('transactions_confirm_batch', **request.args) }}" id="bulk-approve-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="row no-print" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 0">
+      <button class="btn btn-primary btn-small" type="submit">اعتماد المحدد</button>
+      <span class="muted small">حدّد الطلبات المسلَّمة غير المعتمدة (أو «تحديد الكل» من رأس الجدول) ثم اضغط الاعتماد.</span>
+    </div>
+  {% endif %}
+  <div class="table-wrap"><table><thead><tr>{% if can_approve %}<th class="no-print" style="width:36px"><input type="checkbox" id="select-all-orders" title="تحديد الكل"></th>{% endif %}<th>رقم الطلب / التاريخ</th><th>الموظف أو المستفيد</th><th>الخدمات</th><th>القيمة</th><th>مدخل الطلب</th><th>الحالة</th><th></th></tr></thead><tbody>
+  {% for order in orders %}<tr>{% if can_approve %}<td class="no-print" style="text-align:center">{% if order.status=='pending' and order.fulfillment_status=='delivered' %}<input type="checkbox" class="order-check" name="order_ids" value="{{ order.id }}">{% endif %}</td>{% endif %}<td><strong>{{ order.reference }}</strong><small class="cell-sub">{{ order.service_date }}</small></td><td>{{ order.person_name or order.employee_name }}<small class="cell-sub">{{ order.employee_code }} · {{ order.company or '—' }}</small></td><td><span class="cell-sub">{{ order.id }} · انقر على عرض للتفاصيل</span></td><td class="nowrap"><strong>{{ order.subtotal|money }}</strong><small class="cell-sub">{{ currency }}</small></td><td>{{ order.creator_name }}</td><td><span class="status status-{{ order.status }}">{{ {'pending':'بانتظار التأكيد','approved':'معتمد','rejected':'مرفوض'}[order.status] }}</span><small class="cell-sub">{{ 'تم التسليم' if order.fulfillment_status=='delivered' else 'لم يُسلّم بعد' }}</small></td><td><a class="btn btn-outline btn-small" href="{{ url_for('transaction_detail', order_id=order.id) }}">عرض التفاصيل</a></td></tr>
+  {% else %}<tr><td colspan="{{ 8 if can_approve else 7 }}"><div class="empty-state compact-empty"><span>▤</span><strong>لا توجد طلبات بهذه المواصفات</strong><p>غيّر الفترة أو حالة الطلب أو سجّل طلباً جديداً.</p></div></td></tr>{% endfor %}
   </tbody></table></div>
+  {% if can_approve %}</form>{% endif %}
   <div class="table-bottom-note">عدد الطلبات في النتيجة: <strong>{{ orders|length }}</strong></div>
 </section>
+{% if can_approve %}
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var all = document.getElementById('select-all-orders');
+  if (!all) return;
+  all.addEventListener('change', function () {
+    document.querySelectorAll('.order-check').forEach(function (cb) { cb.checked = all.checked; });
+  });
+});
+</script>
+{% endif %}
 {% endblock %}
