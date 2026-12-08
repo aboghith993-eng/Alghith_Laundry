@@ -1150,6 +1150,29 @@ def safe_date(value: str, fallback: str) -> str:
         return fallback
 
 
+def department_summary(rows: list[Any]) -> dict[str, Any]:
+    """ملخص المستحقات حسب الإدارة: عدد الطلبات والمبلغ المعتمد لكل إدارة + الإجمالي."""
+    groups: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        name = str(row["department"] or "").strip() or "غير محدد"
+        group = groups.setdefault(
+            name, {"department": name, "orders": 0, "approved": 0.0, "pending": 0}
+        )
+        group["orders"] += 1
+        if row["status"] == "approved":
+            group["approved"] += float(row["subtotal"] or 0)
+        elif row["status"] == "pending":
+            group["pending"] += 1
+    items = sorted(groups.values(), key=lambda item: item["department"])
+    total = {
+        "department": "الإجمالي",
+        "orders": sum(item["orders"] for item in items),
+        "approved": sum(item["approved"] for item in items),
+        "pending": sum(item["pending"] for item in items),
+    }
+    return {"rows": items, "total": total}
+
+
 def employee_item_summary(order_ids: list[int], group_by: str = "employee") -> dict[str, Any]:
     """تجميع كميات كل صنف لكل موظف أو لكل نوع خدمة ضمن الطلبات المحددة.
 
@@ -2284,14 +2307,32 @@ def transaction_delete(order_id: int) -> Any:
 def reports() -> Any:
     where, params, start, end, status, fulfillment = order_filters()
     rows = order_query(where, tuple(params))
+    # ترتيب الكشف حسب الإدارة ثم اسم الموظف (مطلوب لمطابقة الكشف مع الإدارات).
+    rows = sorted(
+        rows,
+        key=lambda row: (
+            str(row["department"] or "").strip() or "غير محدد",
+            str(row["employee_name"] or ""),
+            str(row["service_date"] or ""),
+        ),
+    )
     approved_total = sum(float(r["subtotal"] or 0) for r in rows if r["status"] == "approved")
-    pending_total = sum(float(r["subtotal"] or 0) for r in rows if r["status"] == "pending")
-    rejected_total = sum(float(r["subtotal"] or 0) for r in rows if r["status"] == "rejected")
     order_ids = [row["id"] for row in rows]
     lines = order_items_bulk(order_ids)
-    summary = employee_item_summary(order_ids)
     service_type_totals = employee_item_summary(order_ids, group_by="service_type")
-    return render_template("reports.html", orders=rows, lines=lines, date_from=start, date_to=end, status_filter=status, fulfillment_filter=fulfillment, q=request.args.get("q", ""), approved_total=approved_total, pending_total=pending_total, rejected_total=rejected_total, summary=summary, service_type_totals=service_type_totals)
+    return render_template(
+        "reports.html",
+        orders=rows,
+        lines=lines,
+        date_from=start,
+        date_to=end,
+        status_filter=status,
+        fulfillment_filter=fulfillment,
+        q=request.args.get("q", ""),
+        approved_total=approved_total,
+        department_summary=department_summary(rows),
+        service_type_totals=service_type_totals,
+    )
 
 
 @app.route("/reports/export")
@@ -2302,6 +2343,14 @@ def report_export() -> Any:
 
     where, params, from_date, to_date, status_filter, fulfillment_filter = order_filters()
     orders = [dict(row) for row in order_query(where, tuple(params))]
+    # ترتيب الكشف حسب الإدارة ثم اسم الموظف.
+    orders.sort(
+        key=lambda order: (
+            str(order.get("department") or "").strip() or "غير محدد",
+            str(order.get("employee_name") or ""),
+            str(order.get("service_date") or ""),
+        )
+    )
     order_ids = [int(order["id"]) for order in orders]
     bulk_items = order_items_bulk(order_ids)
     items_by_order = {
@@ -2317,12 +2366,10 @@ def report_export() -> Any:
         "fulfillment": fulfillment_filter,
         "orders": orders,
         "items_by_order": items_by_order,
-        "summary": employee_item_summary(order_ids),
+        "department_summary": department_summary(orders),
         "service_summary": employee_item_summary(order_ids, group_by="service_type"),
         "totals": {
             "approved": sum(float(o.get("subtotal") or 0) for o in orders if o["status"] == "approved"),
-            "pending": sum(float(o.get("subtotal") or 0) for o in orders if o["status"] == "pending"),
-            "rejected": sum(float(o.get("subtotal") or 0) for o in orders if o["status"] == "rejected"),
         },
     }
     fmt = request.args.get("format", "csv").strip().lower()
@@ -2363,23 +2410,15 @@ def report_export() -> Any:
                 order["creator_name"], order["confirmer_name"] or "", order["notes"],
             ])
     writer.writerow([])
-    writer.writerow(["ملخص كميات الغسيل لكل موظف"])
-    writer.writerow(["رقم الموظف", "الاسم", "نوع الخدمة", "الصنف", "الكمية", "الوحدة"])
-    units = {
-        item["item_name"]: item["unit"]
-        for items in items_by_order.values()
-        for item in items
-    }
-    for entry in payload["summary"]["rows"]:
-        for name in payload["summary"]["columns"]:
-            quantity = entry["quantities"].get(name)
-            if quantity:
-                writer.writerow([entry["employee_code"], entry["employee_name"], entry["service_type"], name, quantity, units.get(name, "")])
+    writer.writerow(["خلاصة المستحقات حسب الإدارات"])
+    writer.writerow(["الإدارة", "عدد الطلبات", "طلبات معلقة", "إجمالي المعتمد"])
+    for entry in payload["department_summary"]["rows"]:
+        writer.writerow([entry["department"], entry["orders"], entry["pending"], entry["approved"]])
+    total = payload["department_summary"]["total"]
+    writer.writerow(["الإجمالي", total["orders"], total["pending"], total["approved"]])
     writer.writerow([])
     writer.writerow(["الفترة", from_date, "إلى", to_date, "العملة", payload["currency"]])
     writer.writerow(["إجمالي المعتمد", payload["totals"]["approved"]])
-    writer.writerow(["إجمالي المعلّق", payload["totals"]["pending"]])
-    writer.writerow(["إجمالي المرفوض", payload["totals"]["rejected"]])
     response = make_response("\ufeff" + output.getvalue())
     response.headers["Content-Type"] = "text/csv; charset=utf-8"
     response.headers["Content-Disposition"] = f"attachment; filename=laundry-report-{from_date or 'all'}-{to_date or 'all'}.csv"

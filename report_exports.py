@@ -104,6 +104,7 @@ def _collect(payload: dict[str, Any]) -> dict[str, Any]:
                     "date": order.get("service_date") or "",
                     "employee_code": order.get("employee_code") or "",
                     "employee_name": order.get("person_name") or order.get("employee_name") or "",
+                    "department": order.get("department") or "",
                     "service_type": order.get("service_type") or "",
                     "item_name": item.get("item_name") or "",
                     "quantity": _quantity(item.get("quantity")),
@@ -129,11 +130,8 @@ def _collect(payload: dict[str, Any]) -> dict[str, Any]:
 def _totals_lines(payload: dict[str, Any]) -> list[tuple[str, str]]:
     totals = payload.get("totals") or {}
     currency = payload.get("currency") or ""
-    return [
-        ("إجمالي المعتمد", f"{_money(totals.get('approved'))} {currency}"),
-        ("إجمالي المعلّق", f"{_money(totals.get('pending'))} {currency}"),
-        ("إجمالي المرفوض", f"{_money(totals.get('rejected'))} {currency}"),
-    ]
+    # لا تُذكر إلا المبالغ المعتمدة — المعلّقة والمرفوضة لا تدخل في المستحقات.
+    return [("إجمالي المعتمد", f"{_money(totals.get('approved'))} {currency}")]
 
 
 def _meta(payload: dict[str, Any]) -> list[tuple[str, str]]:
@@ -164,7 +162,7 @@ def build_xlsx(payload: dict[str, Any]) -> bytes:
 
     collected = _collect(payload)
     orders = payload.get("orders") or []
-    summary = payload.get("summary") or {"columns": [], "rows": []}
+    department_summary = payload.get("department_summary") or {"rows": [], "total": {}}
     service_summary = payload.get("service_summary") or {"columns": [], "rows": []}
 
     wb = Workbook()
@@ -197,6 +195,7 @@ def build_xlsx(payload: dict[str, Any]) -> bytes:
         "التاريخ",
         "رقم الموظف",
         "الاسم",
+        "الإدارة",
         "نوع الخدمة",
         "الصنف",
         "الكمية",
@@ -231,6 +230,7 @@ def build_xlsx(payload: dict[str, Any]) -> bytes:
             line["date"],
             line["employee_code"],
             line["employee_name"],
+            line["department"],
             line["service_type"],
             line["item_name"],
             _num(line["quantity"], 0),
@@ -250,11 +250,11 @@ def build_xlsx(payload: dict[str, Any]) -> bytes:
         for index, value in enumerate(values, start=1):
             orders_sheet.cell(row=row_index, column=index, value=value)
         style_row(orders_sheet, row_index, len(headers))
-        for column in (7, 8, 9):
+        for column in (8, 9, 10):
             orders_sheet.cell(row=row_index, column=column).alignment = center
-        for column in (11, 12):
+        for column in (12, 13):
             orders_sheet.cell(row=row_index, column=column).number_format = "#,##0.00"
-    widths = [15, 12, 12, 24, 12, 20, 9, 9, 9, 8, 12, 12, 14, 12, 20, 18, 16, 16, 24]
+    widths = [15, 12, 12, 24, 18, 12, 20, 9, 9, 9, 8, 12, 12, 14, 12, 20, 18, 16, 16, 24]
     for index, width in enumerate(widths, start=1):
         orders_sheet.column_dimensions[get_column_letter(index)].width = width
     orders_sheet.freeze_panes = orders_sheet.cell(row=start_row + 1, column=1)
@@ -293,7 +293,48 @@ def build_xlsx(payload: dict[str, Any]) -> bytes:
             ws.column_dimensions[get_column_letter(index)].width = 12
         ws.freeze_panes = ws.cell(row=title_row + 1, column=1)
 
-    summary_sheet("ملخص الموظفين", summary, "الموظف")
+    def department_sheet() -> None:
+        ws = wb.create_sheet("ملخص الإدارات")
+        ws.sheet_view.rightToLeft = True
+        headers2 = ["الإدارة", "عدد الطلبات", "طلبات معلقة", "إجمالي المعتمد"]
+        title_row = write_title(
+            ws, f"{payload.get('company_name') or ''} — خلاصة المستحقات حسب الإدارات", len(headers2)
+        )
+        for index, header in enumerate(headers2, start=1):
+            cell = ws.cell(row=title_row, column=index, value=header)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = center
+            cell.border = border
+        current = title_row
+        for entry in department_summary.get("rows") or []:
+            current += 1
+            values = [
+                entry.get("department") or "",
+                entry.get("orders") or 0,
+                entry.get("pending") or 0,
+                entry.get("approved") or 0,
+            ]
+            for index, value in enumerate(values, start=1):
+                cell = ws.cell(row=current, column=index, value=value)
+                cell.border = border
+                cell.alignment = right if index == 1 else center
+            ws.cell(row=current, column=4).number_format = "#,##0.00"
+        total = department_summary.get("total") or {}
+        current += 1
+        values = ["الإجمالي", total.get("orders") or 0, total.get("pending") or 0, total.get("approved") or 0]
+        for index, value in enumerate(values, start=1):
+            cell = ws.cell(row=current, column=index, value=value)
+            cell.font = Font(bold=True)
+            cell.border = border
+            cell.alignment = right if index == 1 else center
+        ws.cell(row=current, column=4).number_format = "#,##0.00"
+        ws.column_dimensions["A"].width = 28
+        for idx in range(2, 5):
+            ws.column_dimensions[get_column_letter(idx)].width = 14
+        ws.freeze_panes = ws.cell(row=title_row + 1, column=1)
+
+    department_sheet()
     summary_sheet("ملخص أنواع الخدمة", service_summary, "نوع الخدمة")
 
     orders_meta = wb.create_sheet("بيانات التقرير")
@@ -319,8 +360,7 @@ def build_pdf(payload: dict[str, Any]) -> bytes:
     from fpdf import FPDF
 
     collected = _collect(payload)
-    summary = payload.get("summary") or {"columns": [], "rows": []}
-    service_summary = payload.get("service_summary") or {"columns": [], "rows": []}
+    department_summary = payload.get("department_summary") or {"rows": [], "total": {}}
 
     pdf = FPDF(orientation="L", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=True, margin=14)
@@ -335,25 +375,38 @@ def build_pdf(payload: dict[str, Any]) -> bytes:
         pdf.set_font("Plex", "B" if bold else "", size)
         pdf.cell(page_width, height, _shape(text), new_x="LMARGIN", new_y="NEXT", align="R")
 
-    def table(headers: list[str], rows: list[list[str]], widths: list[float]) -> None:
-        def draw_row(values: list[str], header: bool = False, fill: bool = False) -> None:
-            pdf.set_font("Plex", "B" if header else "", 7.5)
-            if fill:
-                pdf.set_fill_color(238, 244, 242)
+    def table(headers: list[str], rows: list[list[str]], widths: list[float], aligns: list[str] | None = None, font_size: float = 7.5, row_height: float = 6.2) -> None:
+        aligns = aligns or ["C"] * len(headers)
+
+        def draw_row(values: list[str], header: bool = False, zebra: bool = False) -> None:
+            pdf.set_font("Plex", "B" if header else "", font_size)
+            if header:
+                pdf.set_fill_color(18, 59, 53)
+                pdf.set_text_color(255, 255, 255)
+            elif zebra:
+                pdf.set_fill_color(243, 247, 246)
+                pdf.set_text_color(30, 30, 30)
+            else:
+                pdf.set_fill_color(255, 255, 255)
+                pdf.set_text_color(30, 30, 30)
             y = pdf.get_y()
-            x = pdf.w - pdf.r_margin
-            if y + 6.5 > pdf.h - pdf.b_margin:
+            if y + row_height > pdf.h - pdf.b_margin:
                 pdf.add_page()
                 y = pdf.get_y()
-            for value, width in zip(values, widths):
+                if not header:
+                    draw_row(headers, header=True)
+                    y = pdf.get_y()
+            x = pdf.w - pdf.r_margin
+            for value, width, align in zip(values, widths, aligns):
                 x -= width
                 pdf.set_xy(x, y)
-                pdf.cell(width, 6.5, _shape(value), border=1, align="C", fill=fill)
-            pdf.set_xy(pdf.l_margin, y + 6.5)
+                pdf.cell(width, row_height, _shape(value), border=1, align=align, fill=True)
+            pdf.set_xy(pdf.l_margin, y + row_height)
 
-        draw_row(headers, header=True, fill=True)
-        for row in rows:
-            draw_row(row)
+        draw_row(headers, header=True)
+        for index, row in enumerate(rows):
+            draw_row(row, zebra=index % 2 == 1)
+        pdf.set_text_color(30, 30, 30)
 
     pdf.set_text_color(18, 59, 53)
     write_line(f"{payload.get('company_name') or ''}", 15, bold=True, height=9)
@@ -365,69 +418,69 @@ def build_pdf(payload: dict[str, Any]) -> bytes:
         write_line(f"{label}: {value}", 9, bold=True, height=6)
     pdf.ln(2)
 
-    write_line("تفاصيل الطلبات", 11, bold=True)
+    write_line("خلاصة المستحقات حسب الإدارات", 11, bold=True)
+    dept_headers = ["الإدارة", "عدد الطلبات", "إجمالي المعتمد"]
+    dept_rows = [
+        [entry.get("department") or "", str(entry.get("orders") or 0), _money(entry.get("approved"))]
+        for entry in department_summary.get("rows") or []
+    ]
+    total = department_summary.get("total") or {}
+    dept_rows.append(["الإجمالي", str(total.get("orders") or 0), _money(total.get("approved"))])
+    table(
+        dept_headers,
+        dept_rows or [["لا توجد بيانات", "", ""]],
+        [page_width * 0.5, page_width * 0.2, page_width * 0.3],
+        aligns=["R", "C", "C"],
+        font_size=8,
+        row_height=6.6,
+    )
+    pdf.ln(3)
+
+    write_line("تفاصيل الطلبات (مرتبة حسب الإدارة)", 11, bold=True)
     headers = [
+        "#",
         "رقم الطلب",
         "التاريخ",
-        "رقم الموظف",
-        "الاسم",
+        "الموظف",
+        "الإدارة",
         "الصنف",
         "الكمية",
-        "المستلم",
-        "المتبقي",
-        "الوحدة",
         "سعر الوحدة",
         "الإجمالي",
         "الحالة",
-        "مستلم الأصناف",
     ]
-    widths = [22, 18, 16, 40, 44, 12, 12, 12, 14, 18, 22, 26, 32]
+    widths = [8, 22, 17, 44, 30, 56, 12, 18, 20, 22]
     scale = min(1.0, page_width / sum(widths))
     widths = [width * scale for width in widths]
+    lines_sorted = sorted(
+        collected["lines"],
+        key=lambda line: (
+            line["department"] or "غير محدد",
+            line["employee_name"] or "",
+            line["date"] or "",
+        ),
+    )
     rows = [
         [
+            str(index),
             line["reference"],
             line["date"],
-            line["employee_code"],
             line["employee_name"],
+            line["department"] or "غير محدد",
             line["item_name"],
             line["quantity"],
-            line["received_quantity"] or "—",
-            line["remaining"] or "—",
-            line["unit"],
             line["unit_price"],
             line["line_total"],
             line["status"],
-            line["receiver"] or "—",
         ]
-        for line in collected["lines"]
+        for index, line in enumerate(lines_sorted, start=1)
     ]
-    table(headers, rows or [["لا توجد بيانات"] + [""] * (len(headers) - 1)], widths)
-
-    pdf.ln(4)
-    write_line("ملخص كميات الغسيل لكل موظف", 11, bold=True)
-    columns = (summary.get("columns") or [])[:7]
-    summary_headers = ["الموظف", "نوع الخدمة"] + columns + ["الإجمالي"]
-    summary_widths = [46, 22] + [(page_width - 46 - 22 - 22) / max(len(columns), 1)] * len(columns) + [22]
-    summary_rows = [
-        [entry.get("employee_name") or entry.get("label") or "", entry.get("service_type") or ""]
-        + [_quantity(entry["quantities"].get(item, 0)) if entry["quantities"].get(item) else "" for item in columns]
-        + [_quantity(entry.get("total"))]
-        for entry in (summary.get("rows") or [])
-    ]
-    table(summary_headers, summary_rows or [["لا توجد بيانات", "", *([""] * len(columns)), ""]], summary_widths)
-
-    pdf.ln(4)
-    write_line("إجمالي الكميات حسب نوع الخدمة", 11, bold=True)
-    service_headers = ["نوع الخدمة"] + columns + ["الإجمالي"]
-    service_widths = [30] + [(page_width - 30 - 22) / max(len(columns), 1)] * len(columns) + [22]
-    service_rows = [
-        [entry.get("label") or entry.get("employee_name") or ""]
-        + [_quantity(entry["quantities"].get(item, 0)) if entry["quantities"].get(item) else "" for item in columns]
-        + [_quantity(entry.get("total"))]
-        for entry in (service_summary.get("rows") or [])
-    ]
-    table(service_headers, service_rows or [["لا توجد بيانات", *([""] * len(columns)), ""]], service_widths)
+    table(
+        headers,
+        rows or [["لا توجد بيانات"] + [""] * (len(headers) - 1)],
+        widths,
+        aligns=["C", "C", "C", "R", "R", "R", "C", "C", "C", "C"],
+    )
 
     pdf.ln(3)
     pdf.set_font("Plex", "", 8)
