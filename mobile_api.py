@@ -1316,6 +1316,73 @@ def api_confirm(order_id: int) -> Any:
     return jsonify({"ok": True, "message": "تم اعتماد الطلب." if decision == "approved" else "تم رفض الطلب."})
 
 
+@bp.route("/api/orders/confirm-batch", methods=["POST"])
+@api_roles_required("admin", "supervisor")
+def api_confirm_batch() -> Any:
+    """اعتماد أو رفض مجموعة طلبات دفعة واحدة (تحديد فردي أو الكل)."""
+    from app import get_db
+
+    db = get_db()
+    company_id = int(g.api_user["company_id"])
+    user = g.api_user
+    payload = request.get_json(silent=True) or {}
+    decision = str(payload.get("decision", "")).strip()
+    reason = str(payload.get("rejection_reason", "")).strip()
+    if decision not in ("approved", "rejected"):
+        return _json_error("اختر قرار المراجعة الصحيح.", 400)
+    if decision == "rejected" and not reason:
+        return _json_error("اكتب سبب الرفض لتوضيح المطلوب تعديله.", 400)
+    raw_ids = payload.get("order_ids") or []
+    if not isinstance(raw_ids, list):
+        return _json_error("صيغة الطلبات غير صحيحة.", 400)
+    ids: list[int] = []
+    for raw in raw_ids[:500]:
+        try:
+            oid = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if oid > 0:
+            ids.append(oid)
+    if not ids:
+        return _json_error("حدّد طلباً واحداً على الأقل.", 400)
+
+    marks = ",".join("?" for _ in ids)
+    rows = db.execute(
+        f"SELECT id, status, fulfillment_status FROM laundry_orders WHERE company_id=? AND id IN ({marks})",
+        (company_id, *ids),
+    ).fetchall()
+    by_id = {int(row["id"]): row for row in rows}
+    to_update: list[int] = []
+    skipped: list[dict[str, Any]] = []
+    for oid in ids:
+        row = by_id.get(oid)
+        if not row:
+            skipped.append({"order_id": oid, "reason": "الطلب غير موجود."})
+        elif row["status"] != "pending":
+            skipped.append({"order_id": oid, "reason": "تمت مراجعته مسبقاً."})
+        elif decision == "approved" and row["fulfillment_status"] != "delivered":
+            skipped.append({"order_id": oid, "reason": "لم تُسلَّم الملابس بعد."})
+        else:
+            to_update.append(oid)
+
+    done = 0
+    if to_update:
+        db.executemany(
+            "UPDATE laundry_orders SET status=?,confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP,rejection_reason=? "
+            "WHERE id=? AND company_id=? AND status='pending'",
+            [(decision, user["id"], reason, oid, company_id) for oid in to_update],
+        )
+        db.commit()
+        done = len(to_update)
+    return jsonify({
+        "ok": True,
+        "count": done,
+        "decision": decision,
+        "skipped": skipped,
+        "message": f"تم {'اعتماد' if decision == 'approved' else 'رفض'} {done} طلباً.",
+    })
+
+
 @bp.route("/api/orders/<int:order_id>", methods=["DELETE"])
 @api_roles_required("admin", "contractor")
 def api_delete_order(order_id: int) -> Any:

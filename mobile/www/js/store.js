@@ -845,7 +845,7 @@ export async function fetchServerOrders(params = {}) {
   if (params.to) query.set("to", params.to);
   if (params.status) query.set("status", params.status);
   if (params.q) query.set("q", params.q);
-  query.set("limit", String(params.limit || 200));
+  query.set("limit", String(params.limit || 1000));
   const res = await apiRequest(`/api/orders?${query.toString()}`);
   if (res.ok && res.data && Array.isArray(res.data.orders)) {
     const list = res.data.orders.map(normalizeServerOrder);
@@ -1357,6 +1357,23 @@ export async function syncActions() {
   } finally {
     state.syncingActions = false;
   }
+}
+
+/* اعتماد/رفض مجموعة طلبات دفعة واحدة (تحديد فردي أو الكل). */
+export async function confirmOrdersBatch(orderIds, decision, rejectionReason = "") {
+  const ids = (orderIds || []).map((x) => Number(x)).filter((x) => x > 0);
+  if (!ids.length) return { ok: true, count: 0, skipped: [] };
+  const res = await apiRequest("/api/orders/confirm-batch", {
+    method: "POST",
+    body: { order_ids: ids, decision, rejection_reason: rejectionReason },
+  });
+  if (res.ok) await fetchServerOrders();
+  return {
+    ok: !!res.ok,
+    count: Number(res.data?.count || 0),
+    skipped: res.data?.skipped || [],
+    error: res.error || res.data?.error || "",
+  };
 }
 
 export async function autoSync() {

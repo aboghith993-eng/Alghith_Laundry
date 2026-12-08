@@ -10,6 +10,7 @@ import {
   fetchServerOrders, testServerConnection, hasServerUrl, BUILD_DEFAULT_SERVER,
   queueServiceAction, deleteLocalOrder, pendingServiceCount, refreshOrderFromServer,
   snapshotUsers, fetchUsers, createUser, updateUser, toggleUser, deleteUser, resetUserPassword,
+  confirmOrdersBatch,
 } from "./store.js";
 
 import { shiftWarnings, employeeCycle, todayIso, nowIso, formatDate } from "./shift.js";
@@ -340,6 +341,8 @@ const ORDER_STATUS_LABELS_ALL = { "all": "الكل", "pending": "قيد الاع
 
 let ordersFilter = { delivery: "all", status: "all", q: "", from: "", to: "" };
 let ordersPage = 1;
+/* الطلبات المحددة للاعتماد الجماعي (بمعرّف العميل client_uuid). */
+let ordersSelection = new Set();
 const ORDERS_PAGE_SIZE = 25;
 
 /* تضمين كل الطلبات المحلية + سجل الخادم المحمَّل، مع تشغيل الفلاتر والبحث واستخراج صفحات العرض. */
@@ -405,6 +408,13 @@ VIEWS.orders = () => {
       `).join("")}
     </div>` : "";
   const items = filteredOrders();
+  const reviewable = canReviewOrders();
+  /* الطلبات القابلة للاعتماد من هذه القائمة: مسلَّمة، معلقة، وموجودة على الخادم. */
+  const pickable = reviewable ? items.filter((o) => o.status === "pending" && o.server_id
+    && o.fulfillment_status === "delivered"
+    && (o.sync_state === "created" || o.sync_state === "duplicate" || o.source === "server")) : [];
+  const pickableIds = new Set(pickable.map((o) => o.client_uuid));
+  const selectedCount = pickable.filter((o) => ordersSelection.has(o.client_uuid)).length;
   const totalPages = Math.max(Math.ceil(items.length / ORDERS_PAGE_SIZE), 1);
   if (ordersPage > totalPages) ordersPage = totalPages;
   const start = (ordersPage - 1) * ORDERS_PAGE_SIZE;
@@ -428,6 +438,7 @@ VIEWS.orders = () => {
             <div class="li-sub">${money(orderTotal(o))} ${esc(settings().currency || "")}${o.creator_name ? ` · أنشأه: ${esc(orderCreatorName(o))}` : ""}${receiptsCount > 1 ? ` · ${receiptsCount} دفعات تسليم` : ""}</div>
           </div>
           <button class="btn btn-sm btn-ghost" data-detail="${esc(o.client_uuid)}">تفاصيل</button>
+          ${pickableIds.has(o.client_uuid) ? `<input type="checkbox" class="order-pick" data-pick="${esc(o.client_uuid)}" ${ordersSelection.has(o.client_uuid) ? "checked" : ""} aria-label="تحديد للاعتماد">` : ""}
         </li>`;
       }).join("")}
     </ul>` : `<div class="empty"><div class="big">⌕</div><p>لا توجد طلبات مطابقة للفلاتر الحالية.</p>
@@ -448,7 +459,20 @@ VIEWS.orders = () => {
         <button class="btn btn-ghost btn-sm" id="orders-export-csv">CSV</button>
       </div>
     </div>`;
+  const bulkBar = pickable.length ? `
+    <div class="card">
+      <h3 class="card-title">اعتماد جماعي</h3>
+      <p class="small muted">${pickable.length} طلباً مسلَّماً قيد الاعتماد في القائمة الحالية — حدد ما تريد أو اعتمد الكل.</p>
+      <div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">
+        <label class="small" style="display:flex;gap:6px;align-items:center">
+          <input type="checkbox" id="orders-select-all" ${selectedCount === pickable.length && pickable.length ? "checked" : ""}> تحديد الكل
+        </label>
+        <button class="btn btn-primary btn-sm" id="orders-approve-selected" ${selectedCount ? "" : "disabled"}>اعتماد المحدد (${selectedCount})</button>
+        <button class="btn btn-ghost btn-sm" id="orders-approve-all">اعتماد الكل (${pickable.length})</button>
+      </div>
+    </div>` : "";
   return `${header}
+    ${bulkBar}
     <div class="card">
       <h3 class="card-title">تصفية وبحث</h3>
       <div class="row" id="orders-delivery-filter" style="flex-wrap:wrap;gap:6px">${deliveryPills}</div>
@@ -1708,10 +1732,69 @@ function ordersExportMeta() {
 }
 
 /* إعادة ربط واجهة الطلبات بعد كل عرض (فلاتر + بحث + ترقيم + تصدير). */
+/* اعتماد مجموعة طلبات: عبر الخادم مباشرة، أو يُحفظ في الطابور عند عدم الاتصال. */
+async function approveOrdersBulk(list) {
+  const targets = (list || []).filter((o) => o && o.server_id);
+  if (!targets.length) {
+    toast("لا توجد طلبات مرسلة قابلة للاعتماد.", "warn");
+    return;
+  }
+  if (!window.confirm(`اعتماد ${targets.length} طلباً الآن؟`)) return;
+  if (!isOnline()) {
+    let queued = 0;
+    for (const o of targets) {
+      if (queueAction("confirm", o, { decision: "approved" })) queued += 1;
+    }
+    ordersSelection.clear();
+    toast(`لا يوجد اتصال — حُفظ اعتماد ${queued} طلباً وسيُرسل تلقائياً.`, "warn");
+    render();
+    return;
+  }
+  const res = await confirmOrdersBatch(targets.map((o) => o.server_id), "approved");
+  ordersSelection.clear();
+  if (res.ok) {
+    const skipped = res.skipped?.length ? ` (تُخطّي ${res.skipped.length}: غير مسلَّمة أو مراجَعة)` : "";
+    toast(`تم اعتماد ${res.count} طلباً${skipped}.`, "ok");
+  } else {
+    toast(res.error || "تعذر الاعتماد.", "err");
+  }
+  render();
+}
+
 function bindOrdersPage() {
   $$("[data-detail]").forEach((btn) => {
     btn.addEventListener("click", () => showOrderDetail(btn.dataset.detail));
   });
+  /* الاعتماد الجماعي: تحديد فردي أو الكل ثم اعتماد. */
+  $$("[data-pick]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const id = cb.dataset.pick;
+      if (cb.checked) ordersSelection.add(id);
+      else ordersSelection.delete(id);
+      render();
+    });
+  });
+  const pickableNow = () => filteredOrders().filter((o) => o.status === "pending" && o.server_id
+    && o.fulfillment_status === "delivered"
+    && (o.sync_state === "created" || o.sync_state === "duplicate" || o.source === "server"));
+  const selectAll = $("#orders-select-all");
+  if (selectAll) {
+    selectAll.addEventListener("change", () => {
+      if (selectAll.checked) pickableNow().forEach((o) => ordersSelection.add(o.client_uuid));
+      else ordersSelection.clear();
+      render();
+    });
+  }
+  const approveSelected = $("#orders-approve-selected");
+  if (approveSelected) {
+    approveSelected.addEventListener("click", () => {
+      approveOrdersBulk(filteredOrders().filter((o) => ordersSelection.has(o.client_uuid)));
+    });
+  }
+  const approveAll = $("#orders-approve-all");
+  if (approveAll) {
+    approveAll.addEventListener("click", () => approveOrdersBulk(pickableNow()));
+  }
   /* الفلاتر: حالة التسليم وحالة الاعتماد */
   $$("[data-odelivery]").forEach((btn) => {
     btn.addEventListener("click", () => {
