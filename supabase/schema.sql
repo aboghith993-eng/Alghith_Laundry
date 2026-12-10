@@ -81,7 +81,8 @@ CREATE TABLE IF NOT EXISTS laundry_orders (
     client_uuid TEXT,
     receiver_kind TEXT NOT NULL DEFAULT '' CHECK (receiver_kind IN ('','same_employee','other')),
     receiver_name TEXT NOT NULL DEFAULT '',
-    received_at TIMESTAMPTZ
+    received_at TIMESTAMPTZ,
+    sms_sim_slot INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS laundry_order_items (
     id BIGSERIAL PRIMARY KEY,
@@ -115,6 +116,21 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL,
     PRIMARY KEY (company_id, key)
 );
+CREATE TABLE IF NOT EXISTS sms_outbox (
+    id BIGSERIAL PRIMARY KEY,
+    company_id BIGINT NOT NULL REFERENCES companies(id),
+    order_id BIGINT NOT NULL REFERENCES laundry_orders(id) ON DELETE CASCADE,
+    phone TEXT NOT NULL,
+    message TEXT NOT NULL,
+    sim_slot INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    sent_at TIMESTAMPTZ,
+    UNIQUE (company_id, order_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sms_outbox_pending ON sms_outbox(company_id, status, id);
 CREATE INDEX IF NOT EXISTS idx_orders_date ON laundry_orders(company_id, service_date);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON laundry_orders(company_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_client_uuid ON laundry_orders(company_id, client_uuid) WHERE client_uuid IS NOT NULL;

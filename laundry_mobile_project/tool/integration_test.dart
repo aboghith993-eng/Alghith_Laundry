@@ -224,7 +224,11 @@ Future<void> main() async {
   check('user deleted', afterDelete.every((u) => u['id'] != editUserId));
   final settings = await api.fetchSettings();
   check('settings currency', (settings['currency'] ?? '').isNotEmpty, '$settings');
-  await api.saveSettings('مغسلة الشركة', 'ريال يمني');
+  await api.saveSettings(
+    'مغسلة الشركة',
+    'ريال يمني',
+    settings['sms_template'] ?? 'طلبك {reference} جاهز يا {employee}',
+  );
 
   stdout.writeln('== role enforcement ==');
   final supLogin = await api.login('it_user', 'Integration@123');

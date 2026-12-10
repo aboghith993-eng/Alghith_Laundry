@@ -38,6 +38,7 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
 
   Employee? _employee;
   DateTime _serviceDate = DateTime.now();
+  int _simSlot = 1;
   final List<_OrderLine> _lines = <_OrderLine>[_OrderLine()];
   bool _saving = false;
   bool _looking = false;
@@ -244,6 +245,7 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
       lines: lines,
       personName: _personName.text,
       notes: _notes.text,
+      simSlot: _simSlot,
     );
     if (!mounted) return;
     setState(() => _saving = false);
@@ -479,6 +481,24 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
                   decoration: const InputDecoration(
                     labelText: 'ملاحظات الطلب',
                     hintText: 'رقم الغرفة أو ملاحظة الاستلام (اختياري)',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: 'شريحة الجوال لإرسال تأكيد الاعتماد',
+                    helperText: 'تُرسل رسالة جاهزية الطلب للموظف من هذه الشريحة بعد الاعتماد.',
+                  ),
+                  child: Wrap(
+                    spacing: 8,
+                    children: <Widget>[
+                      for (var slot = 1; slot <= 4; slot++)
+                        ChoiceChip(
+                          label: Text('الشريحة $slot'),
+                          selected: _simSlot == slot,
+                          onSelected: (_) => setState(() => _simSlot = slot),
+                        ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 12),

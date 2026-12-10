@@ -9,6 +9,7 @@ import {
 } from "./store.js";
 
 import { render, setPage, setDraftEmployee, toast, esc } from "./app.js";
+import { flushSmsOutbox } from "./sms.js";
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -260,7 +261,10 @@ function bindGlobal() {
   // مزامنة فورية عند العودة إلى التطبيق (فتح الشاشة/إلغاء التصغير).
   const syncOnResume = () => {
     if (document.visibilityState === "visible" && isOnline() && hasSession()) {
-      autoSync().then(() => render()).catch(() => null);
+      autoSync().then(() => {
+        // رسائل الاعتماد تُرسل جماعياً فور عودة التطبيق أو اكتمال المزامنة.
+        flushSmsOutbox().then(() => render()).catch(() => render());
+      }).catch(() => null);
     }
   };
   document.addEventListener("visibilitychange", syncOnResume);
@@ -268,7 +272,7 @@ function bindGlobal() {
 
   setInterval(() => {
     if (isOnline() && hasSession()) {
-      autoSync().then(() => render());
+      autoSync().then(() => flushSmsOutbox()).then(() => render());
     }
   }, 20000);
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../services/sms_service.dart';
 import '../state/store_scope.dart';
 import '../widgets/app_widgets.dart';
 
@@ -14,9 +15,12 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _companyName;
   late final TextEditingController _currency;
+  late final TextEditingController _smsTemplate;
   late final TextEditingController _serverUrl;
   bool _saving = false;
   bool _connecting = false;
+  bool _sending = false;
+  bool _hasSmsPermission = false;
 
   @override
   void initState() {
@@ -24,13 +28,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final store = StoreScope.read(context);
     _companyName = TextEditingController(text: store.companyName);
     _currency = TextEditingController(text: store.currency);
+    _smsTemplate = TextEditingController(text: store.smsTemplate);
     _serverUrl = TextEditingController(text: store.baseUrl);
+    _loadSmsPermission();
+  }
+
+  Future<void> _loadSmsPermission() async {
+    final granted = await const SmsService().hasPermission();
+    if (!mounted) return;
+    setState(() => _hasSmsPermission = granted);
   }
 
   @override
   void dispose() {
     _companyName.dispose();
     _currency.dispose();
+    _smsTemplate.dispose();
     _serverUrl.dispose();
     super.dispose();
   }
@@ -54,6 +67,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final message = await store.saveSettings(
       companyName: _companyName.text,
       currency: _currency.text,
+      smsTemplate: _smsTemplate.text,
     );
     if (!mounted) return;
     setState(() => _saving = false);
@@ -62,6 +76,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } else {
       showError(context, message);
     }
+  }
+
+  Future<void> _grantSmsPermission() async {
+    final granted = await const SmsService().requestPermission();
+    if (!mounted) return;
+    setState(() => _hasSmsPermission = granted);
+    showSuccess(
+      context,
+      granted ? 'تم منح إذن إرسال الرسائل.' : 'لم يُمنح إذن إرسال الرسائل.',
+    );
+  }
+
+  Future<void> _sendPendingSms() async {
+    final store = StoreScope.read(context);
+    setState(() => _sending = true);
+    final sent = await store.flushSmsOutbox(requestPermission: true);
+    if (!mounted) return;
+    setState(() {
+      _sending = false;
+      _hasSmsPermission = true;
+    });
+    showSuccess(context, sent > 0 ? 'تم إرسال $sent رسالة.' : 'لا توجد رسائل معلّقة للإرسال.');
   }
 
   @override
@@ -87,6 +123,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 TextField(
                   controller: _currency,
                   decoration: const InputDecoration(labelText: 'العملة *'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _smsTemplate,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: 'نص رسالة تأكيد الاعتماد *',
+                    helperText: 'المتغيرات: {employee}، {reference}، {date}، {company}',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          AppPanel(
+            title: 'رسائل تأكيد الاعتماد',
+            subtitle: 'تُرسل للموظف بعد اعتماد طلبه من شريحة الجوال.',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(
+                  _hasSmsPermission ? 'إذن الإرسال: ممنوح' : 'إذن الإرسال: غير ممنوح',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: _hasSmsPermission ? AppColors.green : AppColors.amber,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (!_hasSmsPermission)
+                  OutlinedButton.icon(
+                    onPressed: _grantSmsPermission,
+                    icon: const Icon(Icons.sms_rounded, size: 18),
+                    label: const Text('منح إذن إرسال الرسائل'),
+                  ),
+                OutlinedButton.icon(
+                  onPressed: _sending ? null : _sendPendingSms,
+                  icon: const Icon(Icons.send_rounded, size: 18),
+                  label: Text(_sending ? 'جارٍ الإرسال…' : 'إرسال الرسائل المعلّقة الآن'),
                 ),
               ],
             ),

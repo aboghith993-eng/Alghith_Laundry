@@ -23,6 +23,13 @@
       <a class="text-link" href="{{ url_for('static', filename='sample_employees.csv') }}" onclick="return false;">نموذج الأعمدة</a>
     </form>
     <p class="hint">الأعمدة المدعومة: employee_code, name, company, department, phone. كما يقبل أسماء الأعمدة العربية «رقم الموظف» و«الاسم».</p>
+    <div class="subsection-divider"></div>
+    <div class="panel-heading compact-heading"><div><h2>تحديث أرقام الهواتف من Excel</h2><p>يقرأ «رقم الهاتف بعد التصحيح» إن وُجد وإلا «رقم الهاتف بالنظام»، ويطابق الموظفين بالكود أو بالاسم.</p></div></div>
+    <form method="post" action="{{ url_for('employees_import_phones') }}" enctype="multipart/form-data" class="import-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="file" name="phone_file" accept=".xlsx" required>
+      <button type="submit" class="btn btn-outline btn-wide">تحديث أرقام الهواتف</button>
+    </form>
   </section>
   <section class="panel employees-panel">
     <div class="panel-heading"><div><h2>السجلات المسجلة</h2><p>{{ employees|length }} سجل مطابق للبحث</p></div><span class="soft-pill">قاعدة الموظفين</span></div>

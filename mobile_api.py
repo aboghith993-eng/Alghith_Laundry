@@ -268,6 +268,7 @@ MOBILE_OTA_FILES = (
     "js/store.js",
     "js/export.js",
     "js/shift.js",
+    "js/sms.js",
     "css/app.css",
 )
 _MOBILE_OTA_CACHE: dict[str, Any] | None = None
@@ -537,10 +538,17 @@ def _settings_map() -> dict[str, str]:
     from app import get_db
 
     try:
-        return {
-            row["key"]: row["value"]
-            for row in get_db().execute("SELECT key, value FROM settings").fetchall()
-        }
+        user = g.get("api_user")
+        company_id = (
+            int(user["company_id"]) if user and user["role"] != "super_admin" else None
+        )
+        if company_id:
+            rows = get_db().execute(
+                "SELECT key, value FROM settings WHERE company_id=?", (company_id,)
+            ).fetchall()
+        else:
+            rows = get_db().execute("SELECT key, value FROM settings").fetchall()
+        return {row["key"]: row["value"] for row in rows}
     except Exception:
         return {}
 
@@ -749,7 +757,7 @@ def api_order_detail(order_id: int) -> Any:
 
 def _create_order_payload(raw: dict[str, Any]) -> dict[str, Any]:
     """إنشاء طلب واحد بنفس منطق `/transactions/new` في تطبيق الويب."""
-    from app import employee_shift_warnings, get_db, safe_date
+    from app import employee_shift_warnings, get_db, normalize_sim_slot, safe_date
 
     db = get_db()
     company_id = int(g.api_user["company_id"])
@@ -803,6 +811,7 @@ def _create_order_payload(raw: dict[str, Any]) -> dict[str, Any]:
         return {"client_uuid": client_uuid, "status": "error", "error": "للسجل العام، اكتب اسم الزائر أو الضيف الفعلي."}
 
     notes = str(raw.get("notes", "")).strip()
+    sms_sim_slot = normalize_sim_slot(raw.get("sms_sim_slot", 1))
     lines = raw.get("items") or []
     line_data: list[tuple[Any, float]] = []
     for line in lines:
@@ -830,8 +839,8 @@ def _create_order_payload(raw: dict[str, Any]) -> dict[str, Any]:
     created_at = str(raw.get("created_at", "")).strip()
     try:
         cursor = db.execute(
-            "INSERT INTO laundry_orders(company_id,employee_id,person_name,service_date,notes,status,subtotal,created_by,client_uuid,created_at) "
-            "VALUES(?,?,?,?,?, 'pending',?,?,?,COALESCE(?, CURRENT_TIMESTAMP)) RETURNING id",
+            "INSERT INTO laundry_orders(company_id,employee_id,person_name,service_date,notes,status,subtotal,created_by,client_uuid,created_at,sms_sim_slot) "
+            "VALUES(?,?,?,?,?, 'pending',?,?,?,COALESCE(?, CURRENT_TIMESTAMP),?) RETURNING id",
             (
                 company_id,
                 employee_id,
@@ -842,6 +851,7 @@ def _create_order_payload(raw: dict[str, Any]) -> dict[str, Any]:
                 user["id"] if user else None,
                 client_uuid or None,
                 created_at or None,
+                sms_sim_slot,
             ),
         )
         order_id = cursor.fetchone()["id"]
@@ -883,7 +893,7 @@ def _sync_orders_batch(orders: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """مزامنة دفعة طلبات بكفاءة: استعلامات مرجعية واحدة للدفعة كلها،
     وإدراج جماعي واحد، بدل 10-12 رحلة قاعدة بيانات لكل طلب منفرد.
     تُرجع نتيجة لكل طلب بنفس ترتيب الإدخال (نفس صيغة _create_order_payload)."""
-    from app import employee_shift_warnings, get_db, safe_date
+    from app import employee_shift_warnings, get_db, normalize_sim_slot, safe_date
 
     db = get_db()
     company_id = int(g.api_user["company_id"])
@@ -1024,6 +1034,7 @@ def _sync_orders_batch(orders: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "service_date": service_date,
             "notes": str(raw.get("notes", "")).strip(),
             "subtotal": subtotal,
+            "sms_sim_slot": normalize_sim_slot(raw.get("sms_sim_slot", 1)),
             "created_at": str(raw.get("created_at", "")).strip(),
             "line_data": line_data,
         })
@@ -1037,15 +1048,16 @@ def _sync_orders_batch(orders: list[dict[str, Any]]) -> list[dict[str, Any]]:
         CHUNK = 30
         for start in range(0, len(to_insert), CHUNK):
             chunk = to_insert[start:start + CHUNK]
-            values = ",".join("(?,?,?,?,?, 'pending',?,?,?,COALESCE(?, CURRENT_TIMESTAMP))" for _ in chunk)
+            values = ",".join("(?,?,?,?,?, 'pending',?,?,?,COALESCE(?, CURRENT_TIMESTAMP),?)" for _ in chunk)
             params: list[Any] = []
             for o in chunk:
                 params.extend([
                     company_id, o["employee_id"], o["person_name"], o["service_date"], o["notes"],
                     o["subtotal"], user_id, o["client_uuid"], o["created_at"] or None,
+                    o["sms_sim_slot"],
                 ])
             cursor = db.execute(
-                "INSERT INTO laundry_orders(company_id,employee_id,person_name,service_date,notes,status,subtotal,created_by,client_uuid,created_at) "
+                "INSERT INTO laundry_orders(company_id,employee_id,person_name,service_date,notes,status,subtotal,created_by,client_uuid,created_at,sms_sim_slot) "
                 f"VALUES {values} RETURNING id, client_uuid",
                 tuple(params),
             )
@@ -1287,7 +1299,7 @@ def api_deliver(order_id: int) -> Any:
 @bp.route("/api/orders/<int:order_id>/confirm", methods=["POST"])
 @api_roles_required("admin", "supervisor")
 def api_confirm(order_id: int) -> Any:
-    from app import get_db
+    from app import get_db, queue_approval_sms
 
     db = get_db()
     company_id = int(g.api_user["company_id"])
@@ -1312,15 +1324,20 @@ def api_confirm(order_id: int) -> Any:
         "UPDATE laundry_orders SET status=?,confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP,rejection_reason=? WHERE id=? AND company_id=?",
         (decision, user["id"], reason, order_id, int(user["company_id"])),
     )
+    queued = queue_approval_sms(db, [order_id], company_id) if decision == "approved" else 0
     db.commit()
-    return jsonify({"ok": True, "message": "تم اعتماد الطلب." if decision == "approved" else "تم رفض الطلب."})
+    return jsonify({
+        "ok": True,
+        "message": "تم اعتماد الطلب." if decision == "approved" else "تم رفض الطلب.",
+        "sms_queued": queued,
+    })
 
 
 @bp.route("/api/orders/confirm-batch", methods=["POST"])
 @api_roles_required("admin", "supervisor")
 def api_confirm_batch() -> Any:
     """اعتماد أو رفض مجموعة طلبات دفعة واحدة (تحديد فردي أو الكل)."""
-    from app import get_db
+    from app import get_db, queue_approval_sms
 
     db = get_db()
     company_id = int(g.api_user["company_id"])
@@ -1366,12 +1383,15 @@ def api_confirm_batch() -> Any:
             to_update.append(oid)
 
     done = 0
+    queued = 0
     if to_update:
         db.executemany(
             "UPDATE laundry_orders SET status=?,confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP,rejection_reason=? "
             "WHERE id=? AND company_id=? AND status='pending'",
             [(decision, user["id"], reason, oid, company_id) for oid in to_update],
         )
+        if decision == "approved":
+            queued = queue_approval_sms(db, to_update, company_id)
         db.commit()
         done = len(to_update)
     return jsonify({
@@ -1379,8 +1399,81 @@ def api_confirm_batch() -> Any:
         "count": done,
         "decision": decision,
         "skipped": skipped,
+        "sms_queued": queued,
         "message": f"تم {'اعتماد' if decision == 'approved' else 'رفض'} {done} طلباً.",
     })
+
+
+# ---------------------------------------------------------------------------
+# صندوق رسائل تأكيد الاعتماد (يرسله تطبيق الجوال من شريحة الجهاز)
+# ---------------------------------------------------------------------------
+
+
+@bp.route("/api/sms/outbox")
+@api_company_required
+def api_sms_outbox() -> Any:
+    from app import get_db
+
+    db = get_db()
+    company_id = int(g.api_user["company_id"])
+    rows = db.execute(
+        "SELECT id, order_id, phone, message, sim_slot, status, attempts, error, created_at "
+        "FROM sms_outbox WHERE company_id=? AND status='pending' ORDER BY id LIMIT 100",
+        (company_id,),
+    ).fetchall()
+    return jsonify({"ok": True, "messages": _rows_to_dicts(rows)})
+
+
+@bp.route("/api/sms/outbox/<int:message_id>/result", methods=["POST"])
+@api_company_required
+def api_sms_result(message_id: int) -> Any:
+    from app import get_db
+
+    db = get_db()
+    company_id = int(g.api_user["company_id"])
+    payload = request.get_json(silent=True) or {}
+    status = str(payload.get("status", "")).strip()
+    if status not in ("sent", "failed"):
+        return _json_error("حالة النتيجة غير صحيحة.", 400)
+    message = db.execute(
+        "SELECT id, status FROM sms_outbox WHERE id=? AND company_id=?",
+        (message_id, company_id),
+    ).fetchone()
+    if not message:
+        return _json_error("الرسالة غير موجودة.", 404)
+    if message["status"] != "pending":
+        return jsonify({"ok": True, "message": "تم تسجيل نتيجة هذه الرسالة مسبقاً."})
+    error = str(payload.get("error", "")).strip()[:300]
+    if status == "sent":
+        db.execute(
+            "UPDATE sms_outbox SET status='sent', attempts=attempts+1, error='', "
+            "sent_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?",
+            (message_id, company_id),
+        )
+    else:
+        db.execute(
+            "UPDATE sms_outbox SET status='failed', attempts=attempts+1, error=? "
+            "WHERE id=? AND company_id=?",
+            (error or "تعذر إرسال الرسالة", message_id, company_id),
+        )
+    db.commit()
+    return jsonify({"ok": True, "message": "تم تسجيل نتيجة الإرسال."})
+
+
+@bp.route("/api/sms/outbox/<int:message_id>/retry", methods=["POST"])
+@api_company_required
+def api_sms_retry(message_id: int) -> Any:
+    from app import get_db
+
+    db = get_db()
+    company_id = int(g.api_user["company_id"])
+    db.execute(
+        "UPDATE sms_outbox SET status='pending', error='' "
+        "WHERE id=? AND company_id=? AND status='failed'",
+        (message_id, company_id),
+    )
+    db.commit()
+    return jsonify({"ok": True, "message": "أُعيدت الرسالة إلى قائمة الإرسال."})
 
 
 @bp.route("/api/orders/<int:order_id>", methods=["DELETE"])
@@ -2082,11 +2175,16 @@ def api_settings_update() -> Any:
     payload = request.get_json(silent=True) or {}
     currency = str(payload.get("currency", "")).strip()
     company_name = str(payload.get("company_name", "")).strip()
+    sms_template = str(payload.get("sms_template", "")).strip()
     if not currency or not company_name:
         return _json_error("اسم النظام والعملة مطلوبان.", 400)
     company_id = int(g.api_user["company_id"])
     db = get_db()
-    for key, value in (("currency", currency), ("company_name", company_name)):
+    pairs = [("currency", currency), ("company_name", company_name)]
+    # الإصدارات القديمة من التطبيق لا ترسل القالب؛ اترك قيمته المحفوظة كما هي.
+    if sms_template:
+        pairs.append(("sms_template", sms_template))
+    for key, value in pairs:
         db.execute(
             "INSERT INTO settings(company_id,key,value) VALUES(?,?,?) "
             "ON CONFLICT(company_id,key) DO UPDATE SET value=excluded.value",

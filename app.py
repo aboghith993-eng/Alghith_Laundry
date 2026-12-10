@@ -5,6 +5,7 @@ import io
 import os
 import secrets
 import sqlite3
+import tempfile
 import time
 
 import psycopg
@@ -165,7 +166,8 @@ CREATE TABLE IF NOT EXISTS laundry_orders (
     client_uuid TEXT,
     receiver_kind TEXT NOT NULL DEFAULT '' CHECK (receiver_kind IN ('','same_employee','other')),
     receiver_name TEXT NOT NULL DEFAULT '',
-    received_at TEXT
+    received_at TEXT,
+    sms_sim_slot INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS laundry_order_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -199,6 +201,21 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL,
     PRIMARY KEY (company_id, key)
 );
+CREATE TABLE IF NOT EXISTS sms_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id),
+    order_id INTEGER NOT NULL REFERENCES laundry_orders(id) ON DELETE CASCADE,
+    phone TEXT NOT NULL,
+    message TEXT NOT NULL,
+    sim_slot INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    sent_at TEXT,
+    UNIQUE (company_id, order_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sms_outbox_pending ON sms_outbox(company_id, status, id);
 CREATE INDEX IF NOT EXISTS idx_orders_date ON laundry_orders(company_id, service_date);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON laundry_orders(company_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_client_uuid ON laundry_orders(company_id, client_uuid) WHERE client_uuid IS NOT NULL;
@@ -288,7 +305,8 @@ CREATE TABLE IF NOT EXISTS laundry_orders (
     client_uuid TEXT,
     receiver_kind TEXT NOT NULL DEFAULT '' CHECK (receiver_kind IN ('','same_employee','other')),
     receiver_name TEXT NOT NULL DEFAULT '',
-    received_at TIMESTAMPTZ
+    received_at TIMESTAMPTZ,
+    sms_sim_slot INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS laundry_order_items (
     id BIGSERIAL PRIMARY KEY,
@@ -322,6 +340,21 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL,
     PRIMARY KEY (company_id, key)
 );
+CREATE TABLE IF NOT EXISTS sms_outbox (
+    id BIGSERIAL PRIMARY KEY,
+    company_id BIGINT NOT NULL REFERENCES companies(id),
+    order_id BIGINT NOT NULL REFERENCES laundry_orders(id) ON DELETE CASCADE,
+    phone TEXT NOT NULL,
+    message TEXT NOT NULL,
+    sim_slot INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    sent_at TIMESTAMPTZ,
+    UNIQUE (company_id, order_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sms_outbox_pending ON sms_outbox(company_id, status, id);
 CREATE INDEX IF NOT EXISTS idx_orders_date ON laundry_orders(company_id, service_date);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON laundry_orders(company_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_client_uuid ON laundry_orders(company_id, client_uuid) WHERE client_uuid IS NOT NULL;
@@ -366,7 +399,17 @@ EMPLOYEE_SHIFT_COLUMNS = (
 DEFAULT_COMPANY_CODE = (os.environ.get("DEFAULT_COMPANY_CODE") or "SUGAR").strip().upper()
 DEFAULT_COMPANY_NAME = (os.environ.get("DEFAULT_COMPANY_NAME") or "الشركة اليمنية لتكرير السكر").strip()
 
-SETTING_DEFAULTS = [("currency", "ريال يمني"), ("company_name", "مغسلة الشركة")]
+#: قالب رسالة تأكيد جاهزية الطلب يُرسل للموظف بعد الاعتماد من شريحة الجوال.
+SMS_TEMPLATE_DEFAULT = (
+    "عزيزي {employee}، تم اعتماد طلب الغسيل رقم {reference} بتاريخ {date} "
+    "وهو مكتمل وجاهز لاستلامك. شكراً لتعاونكم."
+)
+
+SETTING_DEFAULTS = [
+    ("currency", "ريال يمني"),
+    ("company_name", "مغسلة الشركة"),
+    ("sms_template", SMS_TEMPLATE_DEFAULT),
+]
 
 
 def default_company_id() -> int:
@@ -722,6 +765,7 @@ def init_db() -> None:
                 "receiver_kind": "ALTER TABLE laundry_orders ADD COLUMN receiver_kind TEXT NOT NULL DEFAULT '' CHECK (receiver_kind IN ('','same_employee','other'))",
                 "receiver_name": "ALTER TABLE laundry_orders ADD COLUMN receiver_name TEXT NOT NULL DEFAULT ''",
                 "received_at": "ALTER TABLE laundry_orders ADD COLUMN received_at TIMESTAMPTZ",
+                "sms_sim_slot": "ALTER TABLE laundry_orders ADD COLUMN sms_sim_slot INTEGER NOT NULL DEFAULT 1",
             }
             for column, statement in migrations.items():
                 if column not in existing_columns:
@@ -799,6 +843,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE laundry_orders ADD COLUMN receiver_name TEXT NOT NULL DEFAULT ''")
         if "received_at" not in existing_columns:
             conn.execute("ALTER TABLE laundry_orders ADD COLUMN received_at TEXT")
+        if "sms_sim_slot" not in existing_columns:
+            conn.execute("ALTER TABLE laundry_orders ADD COLUMN sms_sim_slot INTEGER NOT NULL DEFAULT 1")
         order_item_columns = {row["name"] for row in conn.execute("PRAGMA table_info(laundry_order_items)").fetchall()}
         if "received_quantity" not in order_item_columns:
             conn.execute("ALTER TABLE laundry_order_items ADD COLUMN received_quantity REAL")
@@ -1171,6 +1217,77 @@ def department_summary(rows: list[Any]) -> dict[str, Any]:
         "pending": sum(item["pending"] for item in items),
     }
     return {"rows": items, "total": total}
+
+
+def setting_for_company(db: Any, company_id: int, key: str, default: str = "") -> str:
+    """قراءة إعداد مقيّد بالشركة (يعمل في طلبات الويب وواجهة الجوال)."""
+    row = db.execute(
+        "SELECT value FROM settings WHERE company_id=? AND key=?", (company_id, key)
+    ).fetchone()
+    return row["value"] if row else default
+
+
+def normalize_sim_slot(value: Any) -> int:
+    """رقم شريحة الجوال المستخدمة للإرسال (1-4 والافتراضي 1)."""
+    try:
+        slot = int(value)
+    except (TypeError, ValueError):
+        return 1
+    return slot if 1 <= slot <= 4 else 1
+
+
+def queue_approval_sms(db: Any, order_ids: list[int], company_id: int) -> int:
+    """إضافة رسائل تأكيد جاهزية الطلبات المعتمدة إلى صندوق إرسال الجوال.
+
+    التطبيق على الجوال يجلب الرسائل المعلّقة ويرسلها من الشريحة المختارة عند
+    تسجيل الطلب، ثم يعيد نتيجة الإرسال إلى الخادم. لا تُضاف رسالة لطلب بلا
+    رقم جوال مسجّل، ولا تتكرر رسالة لطلب أُضيف مسبقاً.
+    """
+    if not order_ids:
+        return 0
+    template = (
+        setting_for_company(db, company_id, "sms_template", SMS_TEMPLATE_DEFAULT) or ""
+    ).strip() or SMS_TEMPLATE_DEFAULT
+    company_name = setting_for_company(db, company_id, "company_name", DEFAULT_COMPANY_NAME)
+    marks = ",".join("?" for _ in order_ids)
+    rows = db.execute(
+        f"""
+        SELECT o.id AS order_id, o.reference, o.service_date,
+               COALESCE(o.sms_sim_slot, 1) AS sim_slot,
+               COALESCE(e.name, o.person_name) AS employee_name,
+               COALESCE(e.phone, '') AS phone
+        FROM laundry_orders o
+        LEFT JOIN employees e ON e.id=o.employee_id
+        WHERE o.company_id=? AND o.id IN ({marks})
+        """,
+        (company_id, *order_ids),
+    ).fetchall()
+    queued = 0
+    for row in rows:
+        phone = str(row["phone"] or "").replace(" ", "").strip()
+        if not phone:
+            continue
+        if db.execute(
+            "SELECT id FROM sms_outbox WHERE company_id=? AND order_id=?",
+            (company_id, row["order_id"]),
+        ).fetchone():
+            continue
+        values = {
+            "employee": str(row["employee_name"] or "").strip() or "الموظف",
+            "reference": str(row["reference"] or "").strip(),
+            "date": str(row["service_date"] or "").strip(),
+            "company": company_name,
+        }
+        try:
+            message = template.format(**values)
+        except (KeyError, IndexError, ValueError):
+            message = template
+        db.execute(
+            "INSERT INTO sms_outbox(company_id,order_id,phone,message,sim_slot) VALUES(?,?,?,?,?)",
+            (company_id, row["order_id"], phone, message, normalize_sim_slot(row["sim_slot"])),
+        )
+        queued += 1
+    return queued
 
 
 def employee_item_summary(order_ids: list[int], group_by: str = "employee") -> dict[str, Any]:
@@ -1761,6 +1878,71 @@ def employees_import() -> Any:
     return redirect(url_for("employees"))
 
 
+@app.route("/employees/import-phones", methods=["POST"])
+@roles_required("admin")
+def employees_import_phones() -> Any:
+    """تحديث أرقام الهواتف من ملف «ارقام الهواتف.xlsx» (عمودان للهاتف)."""
+    from import_employee_phones import normalize_name, read_rows
+
+    upload = request.files.get("phone_file")
+    if not upload or not upload.filename:
+        flash("اختر ملف أرقام الهواتف أولاً.", "error")
+        return redirect(url_for("employees"))
+    if Path(secure_filename(upload.filename)).suffix.lower() not in (".xlsx", ".xlsm"):
+        flash("يُقبل ملف Excel بصيغة xlsx فقط.", "error")
+        return redirect(url_for("employees"))
+    temp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as handle:
+            upload.save(handle.name)
+            temp_path = handle.name
+        rows = read_rows(Path(temp_path))
+        db = get_db()
+        company_id = require_company_id()
+        employees = db.execute(
+            "SELECT id, employee_code, name, phone FROM employees WHERE company_id=?",
+            (company_id,),
+        ).fetchall()
+        by_code = {str(row["employee_code"]): row for row in employees}
+        by_name: dict[str, list[Any]] = {}
+        for row in employees:
+            by_name.setdefault(normalize_name(row["name"]), []).append(row)
+        updated = skipped = 0
+        for row in rows:
+            if not row["phone"]:
+                skipped += 1
+                continue
+            target = by_code.get(row["code"])
+            if target is None:
+                candidates = by_name.get(normalize_name(row["name"]), [])
+                if len(candidates) == 1:
+                    target = candidates[0]
+            if target is None or str(target["phone"] or "") == row["phone"]:
+                skipped += 1
+                continue
+            db.execute(
+                "UPDATE employees SET phone=? WHERE id=? AND company_id=?",
+                (row["phone"], target["id"], company_id),
+            )
+            updated += 1
+        db.commit()
+        flash(
+            f"تم تحديث {updated} رقم هاتف. تجاوز {skipped} صفاً (بدون رقم أو غير مطابق لموظف).",
+            "success",
+        )
+    except Exception as exc:
+        if "db" in g:
+            g.db.rollback()
+        flash(f"تعذر تحديث أرقام الهواتف: {exc}", "error")
+    finally:
+        if temp_path:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+    return redirect(url_for("employees"))
+
+
 @app.route("/employees/<int:employee_id>/edit", methods=["GET", "POST"])
 @roles_required("admin", "supervisor")
 def employee_edit(employee_id: int) -> Any:
@@ -2033,6 +2215,7 @@ def transaction_new() -> Any:
             service_date = ""
         person_name = request.form.get("person_name", "").strip()
         notes = request.form.get("notes", "").strip()
+        sms_sim_slot = normalize_sim_slot(request.form.get("sms_sim_slot", "1"))
         selected_ids = request.form.getlist("service_item_id")
         quantities = request.form.getlist("quantity")
         employee = db.execute("SELECT * FROM employees WHERE id=? AND company_id=? AND active=1", (employee_id, company_id)).fetchone() if employee_id else None
@@ -2066,8 +2249,9 @@ def transaction_new() -> Any:
             else:
                 subtotal = sum(float(item["rate"]) * qty for item, qty in line_data)
                 cursor = db.execute(
-                    "INSERT INTO laundry_orders(company_id,employee_id,person_name,service_date,notes,status,subtotal,created_by) VALUES(?,?,?,?,?, 'pending',?,?) RETURNING id",
-                    (company_id, employee_id, person_name, service_date, notes, subtotal, current_user()["id"]),
+                    "INSERT INTO laundry_orders(company_id,employee_id,person_name,service_date,notes,status,subtotal,created_by,sms_sim_slot) "
+                    "VALUES(?,?,?,?,?, 'pending',?,?,?) RETURNING id",
+                    (company_id, employee_id, person_name, service_date, notes, subtotal, current_user()["id"], sms_sim_slot),
                 )
                 order_id = cursor.fetchone()["id"]
                 reference = f"LND-{datetime.now():%y%m}-{order_id:06d}"
@@ -2236,9 +2420,18 @@ def transaction_confirm(order_id: int) -> Any:
     if decision == "rejected" and not reason:
         flash("اكتب سبب الرفض لتوضيح المطلوب تعديله.", "error")
         return redirect(url_for("transaction_detail", order_id=order_id))
-    db.execute("UPDATE laundry_orders SET status=?,confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP,rejection_reason=? WHERE id=? AND company_id=?", (decision, current_user()["id"], reason, order_id, require_company_id()))
+    company_id = require_company_id()
+    db.execute("UPDATE laundry_orders SET status=?,confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP,rejection_reason=? WHERE id=? AND company_id=?", (decision, current_user()["id"], reason, order_id, company_id))
+    queued = queue_approval_sms(db, [order_id], company_id) if decision == "approved" else 0
     db.commit()
-    flash("تم اعتماد الطلب." if decision == "approved" else "تم رفض الطلب وتسجيل السبب.", "success")
+    message = "تم اعتماد الطلب." if decision == "approved" else "تم رفض الطلب وتسجيل السبب."
+    if decision == "approved":
+        message += (
+            " أُضيفت رسالة جاهزية للإرسال من الجوال."
+            if queued
+            else " تنبيه: لا يوجد رقم جوال مسجّل للموظف لإرسال الرسالة."
+        )
+    flash(message, "success")
     return redirect(url_for("transaction_detail", order_id=order_id))
 
 
@@ -2273,8 +2466,15 @@ def transactions_confirm_batch() -> Any:
             "WHERE id=? AND company_id=? AND status='pending'",
             [(user["id"], oid, company_id) for oid in approvable],
         )
+        queued = queue_approval_sms(db, approvable, company_id)
         db.commit()
     message = f"تم اعتماد {len(approvable)} طلباً."
+    if approvable:
+        message += (
+            f" أُضيفت {queued} رسالة تأكيد للإرسال من الجوال."
+            if queued
+            else " لم تُضف رسائل: لا توجد أرقام جوال مسجّلة للموظفين."
+        )
     if skipped:
         message += f" تُخطّي {skipped} (غير مسلَّمة أو مراجَعة مسبقاً)."
     flash(message, "success" if approvable else "error")
@@ -2762,11 +2962,13 @@ def settings() -> Any:
     if request.method == "POST":
         currency = request.form.get("currency", "").strip()
         company_name = request.form.get("company_name", "").strip()
-        if not currency or not company_name:
-            flash("اسم النظام والعملة مطلوبان.", "error")
+        sms_template = request.form.get("sms_template", "").strip()
+        if not currency or not company_name or not sms_template:
+            flash("اسم النظام والعملة ونص رسالة الاعتماد مطلوبان.", "error")
         else:
             set_setting("currency", currency)
             set_setting("company_name", company_name)
+            set_setting("sms_template", sms_template)
             get_db().execute(
                 "UPDATE companies SET name=? WHERE id=?", (company_name, require_company_id())
             )
@@ -2778,6 +2980,7 @@ def settings() -> Any:
         "settings.html",
         company_name_value=company["name"] if company else DEFAULT_COMPANY_NAME,
         currency_value=get_setting("currency", "ريال يمني"),
+        sms_template_value=get_setting("sms_template", SMS_TEMPLATE_DEFAULT),
     )
 
 

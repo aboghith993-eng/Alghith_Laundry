@@ -612,6 +612,7 @@ export function enqueueOrder(order) {
     person_name: order.person_name || "",
     service_date: order.service_date,
     notes: order.notes || "",
+    sms_sim_slot: Number(order.sms_sim_slot) || 1,
     items: order.items,
     created_at: order.created_at,
     queued_at: new Date().toISOString(),
@@ -664,6 +665,7 @@ export async function syncOrders() {
         person_name: o.person_name || "",
         service_date: o.service_date,
         notes: o.notes || "",
+        sms_sim_slot: Number(o.sms_sim_slot) || 1,
         created_at: o.created_at,
         // الخادم يتوقّع مصفوفة أصناف، بينما نخزّنها محلياً ككائن مفهرس.
         items: Object.entries(o.items || {}).map(([itemId, line]) => ({

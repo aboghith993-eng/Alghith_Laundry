@@ -119,6 +119,25 @@ class LaundryApi {
     });
   }
 
+  /// الرسائل المعلّقة التي أُنشئت عند اعتماد الطلبات، ليُرسلها الجهاز من الشريحة.
+  Future<List<Map<String, dynamic>>> fetchSmsOutbox() async {
+    final data = await _request('GET', '/api/sms/outbox');
+    return ((data['messages'] as List?) ?? const [])
+        .map((e) => (e as Map).cast<String, dynamic>())
+        .toList();
+  }
+
+  Future<void> reportSmsResult(
+    int messageId,
+    String status, {
+    String error = '',
+  }) async {
+    await _request('POST', '/api/sms/outbox/$messageId/result', body: {
+      'status': status,
+      'error': error,
+    });
+  }
+
   Future<void> deleteOrder(int orderId) async {
     await _request('DELETE', '/api/orders/$orderId');
   }
@@ -352,10 +371,15 @@ class LaundryApi {
     return raw.map((key, value) => MapEntry(key.toString(), value.toString()));
   }
 
-  Future<void> saveSettings(String companyName, String currency) async {
+  Future<void> saveSettings(
+    String companyName,
+    String currency,
+    String smsTemplate,
+  ) async {
     await _request('POST', '/api/settings', body: {
       'company_name': companyName,
       'currency': currency,
+      'sms_template': smsTemplate,
     });
   }
 

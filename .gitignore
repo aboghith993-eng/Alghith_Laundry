@@ -10,6 +10,9 @@ instance/.secret_key
 !.env.example
 *.log
 
+# تقرير استيراد أرقام هواتف الموظفين (بيانات حساسة)
+phone_import_report.json
+
 # تطبيق الجوال (Capacitor / Android)
 mobile/node_modules/
 mobile/android/.gradle/

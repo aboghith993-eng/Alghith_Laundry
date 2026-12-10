@@ -659,6 +659,7 @@ class PendingOrder {
     this.personName = '',
     this.notes = '',
     this.lines = const <PendingOrderLine>[],
+    this.simSlot = 1,
   });
 
   final String clientUuid;
@@ -668,6 +669,7 @@ class PendingOrder {
   final String personName;
   final String notes;
   final List<PendingOrderLine> lines;
+  final int simSlot;
 
   double get subtotal => lines.fold(0, (sum, line) => sum + line.quantity * line.unitPrice);
 
@@ -678,6 +680,7 @@ class PendingOrder {
         'person_name': personName,
         'notes': notes,
         'created_at': createdAt,
+        'sms_sim_slot': simSlot,
         'items': lines
             .map((line) => {
                   'service_item_id': line.serviceItemId,
@@ -693,6 +696,7 @@ class PendingOrder {
         'created_at': createdAt,
         'person_name': personName,
         'notes': notes,
+        'sms_sim_slot': simSlot,
         'lines': lines.map((e) => e.toJson()).toList(),
       };
 
@@ -703,6 +707,7 @@ class PendingOrder {
         createdAt: _toStr(json['created_at']),
         personName: _toStr(json['person_name']),
         notes: _toStr(json['notes']),
+        simSlot: _toInt(json['sms_sim_slot']) == 0 ? 1 : _toInt(json['sms_sim_slot']),
         lines: ((json['lines'] as List?) ?? const [])
             .map((e) => PendingOrderLine.fromJson((e as Map).cast<String, dynamic>()))
             .toList(),

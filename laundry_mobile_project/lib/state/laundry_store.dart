@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config/app_config.dart';
 import '../models/laundry_models.dart';
 import '../services/laundry_api.dart';
+import '../services/sms_service.dart';
 import '../utils/format.dart';
 
 /// نتيجة حفظ الطلب: إما نجاح (مع تنبيهات اختيارية) أو رسالة خطأ.
@@ -42,6 +43,13 @@ class LaundryStore extends ChangeNotifier {
   String? _lastSyncError;
   String _baseUrl = AppConfig.defaultBaseUrl;
   Timer? _syncTimer;
+  Timer? _smsTimer;
+  bool _smsFlushing = false;
+  int _smsSentCount = 0;
+  static const String defaultSmsTemplate =
+      'عزيزي {employee}، تم اعتماد طلب الغسيل رقم {reference} بتاريخ {date} '
+      'وهو مكتمل وجاهز لاستلامك. شكراً لتعاونكم.';
+  final SmsService _sms = const SmsService();
 
   String get baseUrl => _baseUrl;
   bool get isOnline => _online;
@@ -80,6 +88,8 @@ class LaundryStore extends ChangeNotifier {
 
   String get currency => settings['currency'] ?? 'ريال يمني';
   String get companyName => settings['company_name'] ?? 'مغسلة الشركة';
+  String get smsTemplate => settings['sms_template'] ?? defaultSmsTemplate;
+  int get smsSentCount => _smsSentCount;
 
   bool get hasPendingUploads => pendingOrders.isNotEmpty;
 
@@ -288,6 +298,58 @@ class LaundryStore extends ChangeNotifier {
     _syncTimer?.cancel();
     if (isSuperAdmin) return;
     _syncTimer = Timer.periodic(AppConfig.syncInterval, (_) => syncNow());
+    // الرسائل المعلّقة تُرسل دورياً من الشريحة دون انتظار المستخدم.
+    _smsTimer?.cancel();
+    _smsTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      unawaited(flushSmsOutbox());
+    });
+  }
+
+  /// جلب رسائل الاعتماد المعلّقة وإرسالها من شريحة الجوال، ثم إبلاغ الخادم.
+  /// لا يطلب الإذن تلقائياً في الوضع الدوري؛ اطلبه صراحةً من شاشة الإعدادات
+  /// أو بعد اعتماد طلب من داخل التطبيق.
+  Future<int> flushSmsOutbox({bool requestPermission = false}) async {
+    if (_smsFlushing || _api == null || currentUser == null || isSuperAdmin || _token == null) {
+      return 0;
+    }
+    _smsFlushing = true;
+    try {
+      if (!await _sms.hasPermission()) {
+        if (!requestPermission || !await _sms.requestPermission()) return 0;
+      }
+      final messages = await _api!.fetchSmsOutbox();
+      var sent = 0;
+      for (final message in messages) {
+        final phone = message['phone']?.toString().trim() ?? '';
+        final text = message['message']?.toString() ?? '';
+        final simSlot = int.tryParse(message['sim_slot']?.toString() ?? '') ?? 1;
+        final id = int.tryParse(message['id']?.toString() ?? '');
+        if (phone.isEmpty || text.isEmpty || id == null) continue;
+        final error = await _sms.send(phone: phone, message: text, simSlot: simSlot);
+        try {
+          await _api!.reportSmsResult(
+            id,
+            error == null ? 'sent' : 'failed',
+            error: error ?? '',
+          );
+        } catch (_) {
+          // فشل إبلاغ الخادم لا يمنع متابعة باقي الرسائل.
+        }
+        if (error == null) sent++;
+      }
+      if (sent > 0) {
+        _smsSentCount += sent;
+        notifyListeners();
+      }
+      return sent;
+    } on ApiException catch (e) {
+      if (e.statusCode == 401) await logout();
+      return 0;
+    } catch (_) {
+      return 0;
+    } finally {
+      _smsFlushing = false;
+    }
   }
 
   /// مزامنة كاملة: رفع الطلبات المعلّقة ثم جلب اللقطة من الخادم.
@@ -318,6 +380,7 @@ class LaundryStore extends ChangeNotifier {
       _applySnapshot(data, preservePending: true);
       _lastSyncError = null;
       _online = true;
+      unawaited(flushSmsOutbox());
     } on ApiException catch (e) {
       if (e.statusCode == 401) {
         await logout();
@@ -419,6 +482,8 @@ class LaundryStore extends ChangeNotifier {
     _api?.token = null;
     _syncTimer?.cancel();
     _syncTimer = null;
+    _smsTimer?.cancel();
+    _smsTimer = null;
     _online = false;
     await _persistSession();
     notifyListeners();
@@ -459,6 +524,7 @@ class LaundryStore extends ChangeNotifier {
     required List<PendingOrderLine> lines,
     String personName = '',
     String notes = '',
+    int simSlot = 1,
   }) async {
     if (lines.isEmpty) return OrderSaveResult.error('أضف صنفاً واحداً على الأقل للطلب.');
     final employee = employees.where((e) => e.id == employeeId).firstOrNull;
@@ -475,6 +541,7 @@ class LaundryStore extends ChangeNotifier {
       'service_date': serviceDate,
       'person_name': personName.trim(),
       'notes': notes.trim(),
+      'sms_sim_slot': simSlot,
       'items': lines.map((l) => {'service_item_id': l.serviceItemId, 'quantity': l.quantity}).toList(),
     };
 
@@ -490,7 +557,7 @@ class LaundryStore extends ChangeNotifier {
         // فشل شبكي (بلا رمز حالة) => احفظ الطلب محلياً وارفعه لاحقاً.
         if (e.statusCode == null) {
           _online = false;
-          return _enqueuePending(uuid, employeeId, serviceDate, personName, notes, lines);
+          return _enqueuePending(uuid, employeeId, serviceDate, personName, notes, lines, simSlot);
         }
         return OrderSaveResult.error(e.message);
       } catch (e) {
@@ -499,7 +566,7 @@ class LaundryStore extends ChangeNotifier {
     }
 
     // دون اتصال: احتفظ بالطلب محلياً وارفعه لاحقاً.
-    return _enqueuePending(uuid, employeeId, serviceDate, personName, notes, lines);
+    return _enqueuePending(uuid, employeeId, serviceDate, personName, notes, lines, simSlot);
   }
 
   /// حفظ الطلب في الطابور المحلي ليُرفع تلقائياً عند توفّر الاتصال.
@@ -510,6 +577,7 @@ class LaundryStore extends ChangeNotifier {
     String personName,
     String notes,
     List<PendingOrderLine> lines,
+    int simSlot,
   ) async {
     pendingOrders.add(PendingOrder(
       clientUuid: uuid,
@@ -519,6 +587,7 @@ class LaundryStore extends ChangeNotifier {
       personName: personName.trim(),
       notes: notes.trim(),
       lines: lines,
+      simSlot: simSlot,
     ));
     await _persistCache();
     notifyListeners();
@@ -590,6 +659,9 @@ class LaundryStore extends ChangeNotifier {
     try {
       await _api!.confirmOrder(orderId, decision, reason: reason);
       await syncNow();
+      if (decision == 'approved') {
+        unawaited(flushSmsOutbox(requestPermission: true));
+      }
       return null;
     } on ApiException catch (e) {
       return e.message;
@@ -896,11 +968,16 @@ class LaundryStore extends ChangeNotifier {
 
   // ---- الإعدادات ----
 
-  Future<String?> saveSettings({required String companyName, required String currency}) async {
+  Future<String?> saveSettings({
+    required String companyName,
+    required String currency,
+    required String smsTemplate,
+  }) async {
     try {
-      await _api!.saveSettings(companyName, currency);
+      await _api!.saveSettings(companyName, currency, smsTemplate);
       settings['company_name'] = companyName.trim();
       settings['currency'] = currency.trim();
+      settings['sms_template'] = smsTemplate.trim();
       await _persistCache();
       notifyListeners();
       return null;
@@ -1068,6 +1145,7 @@ class LaundryStore extends ChangeNotifier {
   @override
   void dispose() {
     _syncTimer?.cancel();
+    _smsTimer?.cancel();
     super.dispose();
   }
 }
