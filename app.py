@@ -2001,6 +2001,34 @@ def employee_edit(employee_id: int) -> Any:
     return render_template("employee_edit.html", employee=row)
 
 
+@app.route("/employees/<int:employee_id>/delete", methods=["POST"])
+@roles_required("admin")
+def employee_delete(employee_id: int) -> Any:
+    """حذف سجل موظف بلا طلبات؛ عند وجود طلبات يُطلب إيقافه بدل الحذف."""
+    db = get_db()
+    company_id = require_company_id()
+    row = db.execute(
+        "SELECT id, person_type FROM employees WHERE id=? AND company_id=?",
+        (employee_id, company_id),
+    ).fetchone()
+    if not row:
+        abort(404)
+    if row["person_type"] == "general":
+        flash("لا يمكن حذف سجل الموظف العام.", "error")
+        return redirect(url_for("employees"))
+    used = db.execute(
+        "SELECT COUNT(*) AS c FROM laundry_orders WHERE employee_id=? AND company_id=?",
+        (employee_id, company_id),
+    ).fetchone()
+    if int(used["c"] or 0):
+        flash("لهذا الموظف طلبات مسجّلة ولا يمكن حذفه — أوقف سجله بدل الحذف.", "error")
+        return redirect(url_for("employees"))
+    db.execute("DELETE FROM employees WHERE id=? AND company_id=?", (employee_id, company_id))
+    db.commit()
+    flash("تم حذف سجل الموظف.", "success")
+    return redirect(url_for("employees"))
+
+
 @app.route("/employees/<int:employee_id>/toggle", methods=["POST"])
 @roles_required("admin", "supervisor")
 def employee_toggle(employee_id: int) -> Any:

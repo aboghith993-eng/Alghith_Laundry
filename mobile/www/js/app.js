@@ -1192,7 +1192,7 @@ VIEWS.employees = () => {
           ${canManage ? `<div class="employee-actions">
             <button class="btn btn-ghost btn-sm" data-employee-edit="${emp.id}">تعديل</button>
             <button class="btn btn-ghost btn-sm" data-employee-toggle="${emp.id}">${emp.active === false ? "تفعيل" : "إيقاف"}</button>
-            ${emp.person_type === "general" ? "" : `<button class="btn btn-danger btn-sm" data-employee-delete="${emp.id}">حذف</button>`}
+            ${currentRole() === "admin" && emp.person_type !== "general" ? `<button class="btn btn-danger btn-sm" data-employee-delete="${emp.id}">حذف</button>` : ""}
           </div>` : ""}
         </div>`;
       }).join("") : '<p class="small muted">لا توجد بيانات موظفين — تحقق من اتصال الخادم ثم مزامنة البيانات.</p>'}
