@@ -1106,7 +1106,12 @@ def money(value: float | int | None) -> str:
 app.jinja_env.filters["money"] = money
 
 
-def order_query(where: str = "", params: tuple[Any, ...] = ()) -> list[Any]:
+def order_query(
+    where: str = "",
+    params: tuple[Any, ...] = (),
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[Any]:
     company_id = require_company_id()
     sql = """
         SELECT o.*, e.employee_code, e.name AS employee_name, e.company, e.department,
@@ -1127,7 +1132,25 @@ def order_query(where: str = "", params: tuple[Any, ...] = ()) -> list[Any]:
         sql += " AND " + where
         query_params.extend(params)
     sql += " ORDER BY o.service_date DESC, o.id DESC"
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        query_params.extend([limit, offset])
     return get_db().execute(sql, tuple(query_params)).fetchall()
+
+
+def order_count(where: str = "", params: tuple[Any, ...] = ()) -> int:
+    """عدد الطلبات المطابقة للفلاتر (لترقيم الصفحات)."""
+    company_id = require_company_id()
+    sql = (
+        "SELECT COUNT(*) AS c FROM laundry_orders o "
+        "JOIN employees e ON e.id=o.employee_id WHERE o.company_id = ?"
+    )
+    query_params: list[Any] = [company_id]
+    if where:
+        sql += " AND " + where
+        query_params.extend(params)
+    row = get_db().execute(sql, tuple(query_params)).fetchone()
+    return int(row["c"] or 0)
 
 
 def order_items(order_id: int) -> list[Any]:
@@ -1756,8 +1779,12 @@ def employees() -> Any:
     service_filter = request.args.get("service", "all")
     company_id = require_company_id()
     where, params, q, type_filter, service_filter, active_filter = employee_filters()
-    sql = "SELECT * FROM employees WHERE " + where + " ORDER BY active DESC, LOWER(name)"
-    rows = db.execute(sql, params).fetchall()
+    per_page = 25
+    total = int(db.execute("SELECT COUNT(*) AS c FROM employees WHERE " + where, params).fetchone()["c"] or 0)
+    total_pages = max((total + per_page - 1) // per_page, 1)
+    page = min(max(request.args.get("page", type=int) or 1, 1), total_pages)
+    sql = "SELECT * FROM employees WHERE " + where + " ORDER BY active DESC, LOWER(name) LIMIT ? OFFSET ?"
+    rows = db.execute(sql, [*params, per_page, (page - 1) * per_page]).fetchall()
     service_types = [
         row["service_type"]
         for row in db.execute(
@@ -1773,6 +1800,9 @@ def employees() -> Any:
         service_filter=service_filter,
         active_filter=active_filter,
         service_types=service_types,
+        page=page,
+        total_pages=total_pages,
+        total_count=total,
     )
 
 
@@ -2107,7 +2137,11 @@ def rate_delete(item_id: int) -> Any:
 @login_required
 def transactions() -> Any:
     where, params, start, end, status, fulfillment = order_filters()
-    rows = order_query(where, tuple(params))
+    per_page = 25
+    total = order_count(where, tuple(params))
+    total_pages = max((total + per_page - 1) // per_page, 1)
+    page = min(max(request.args.get("page", type=int) or 1, 1), total_pages)
+    rows = order_query(where, tuple(params), limit=per_page, offset=(page - 1) * per_page)
     return render_template(
         "transactions.html",
         orders=rows,
@@ -2116,6 +2150,9 @@ def transactions() -> Any:
         status_filter=status,
         fulfillment_filter=fulfillment,
         q=request.args.get("q", ""),
+        page=page,
+        total_pages=total_pages,
+        total_count=total,
     )
 
 

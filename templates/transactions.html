@@ -23,7 +23,15 @@
   {% else %}<tr><td colspan="{{ 8 if can_approve else 7 }}"><div class="empty-state compact-empty"><span>▤</span><strong>لا توجد طلبات بهذه المواصفات</strong><p>غيّر الفترة أو حالة الطلب أو سجّل طلباً جديداً.</p></div></td></tr>{% endfor %}
   </tbody></table></div>
   {% if can_approve %}</form>{% endif %}
-  <div class="table-bottom-note">عدد الطلبات في النتيجة: <strong>{{ orders|length }}</strong></div>
+  <div class="table-bottom-note">عدد الطلبات في النتيجة: <strong>{{ total_count }}</strong></div>
+  {% set pager_args = request.args.to_dict() %}{% set _ = pager_args.pop('page', none) %}
+  {% if total_pages > 1 %}
+  <div class="pager no-print">
+    <a class="btn btn-ghost btn-small {% if page <= 1 %}disabled{% endif %}" href="{{ url_for('transactions', page=page-1, **pager_args) }}">‹ السابق</a>
+    <span class="muted small">صفحة {{ page }} من {{ total_pages }}</span>
+    <a class="btn btn-ghost btn-small {% if page >= total_pages %}disabled{% endif %}" href="{{ url_for('transactions', page=page+1, **pager_args) }}">التالي ›</a>
+  </div>
+  {% endif %}
 </section>
 {% if can_approve %}
 <script>

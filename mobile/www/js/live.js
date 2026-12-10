@@ -7,7 +7,7 @@
       في الـ APK، ويحتفظ بآخر إصدار سليم في النسخة السابقة.
    ملفات index.html وlive.js نفسه لا تُحدَّث عن بُعد — كل الواجهة تُبنى من JS. */
 
-const BUNDLED_VERSION = "bundle-1.2.4"; // يُحدَّث مع كل إصدار APK جديد
+const BUNDLED_VERSION = "bundle-1.2.5"; // يُحدَّث مع كل إصدار APK جديد
 const DEFAULT_SERVER = "https://alghith-laundry.onrender.com";
 const KEY_LIVE = "ln_live_bundle"; // {version, entry, files:{path:code}}
 const KEY_CHECKED_AT = "ln_live_checked_at";
@@ -275,7 +275,43 @@ window.LaundryLive = {
   }
 })();
 
-/* فحص دوري صغير أثناء العمل: يجهّز التحديث للفتح التالي دون مقاطعة المستخدم. */
+/* صفحات آمنة لإعادة التشغيل التلقائي بعد التحديث (ليست نماذج إدخال قيد الكتابة). */
+const SAFE_PAGES = new Set([
+  "home", "orders", "employees", "reports", "residents",
+  "settings", "account", "services", "users",
+]);
+
+function safeToReload() {
+  const modal = document.getElementById("modal-backdrop");
+  if (modal && !modal.classList.contains("hidden")) return false;
+  const active = document.querySelector(".tab.active");
+  const page = (active && active.dataset.page) || "home";
+  if (!SAFE_PAGES.has(page)) return false;
+  const focused = document.activeElement;
+  if (focused && /^(INPUT|TEXTAREA|SELECT)$/.test(focused.tagName)) return false;
+  return true;
+}
+
+/* تنزيل التحديث وتطبيقه تلقائياً حين لا يكون المستخدم في منتصف إدخال بيانات. */
+async function autoApplyUpdate() {
+  const result = await backgroundCheck();
+  if (result && result.updated && safeToReload()) {
+    location.reload();
+  }
+  return result;
+}
+
+/* فحص دوري أثناء العمل: يُطبَّق التحديث تلقائياً في الصفحات الآمنة. */
 setInterval(() => {
-  if (document.visibilityState === "visible") backgroundCheck();
+  if (document.visibilityState === "visible") autoApplyUpdate();
 }, CHECK_INTERVAL_MS);
+
+/* عند العودة إلى التطبيق بعد غياب أكثر من دقيقة: فحص وتطبيق فوري. */
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    hiddenAt = Date.now();
+    return;
+  }
+  if (hiddenAt && Date.now() - hiddenAt > 60000) autoApplyUpdate();
+});

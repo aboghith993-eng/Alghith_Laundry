@@ -47,29 +47,47 @@ body { overscroll-behavior-y: none; }
 
 /* ---------- الدخول ---------- */
 
-.screen { min-height: 100vh; }
+.screen { min-height: 100vh; min-height: 100dvh; }
 
+/* شاشة الدخول: ارتفاع ثابت من الشاشة الفعلية (dvh) حتى لا تهتز مع شريط العنوان،
+   والبطاقة تتوسط عند الاتساع وتتحرك للبداية فقط عند ضيق الشاشة. */
 .login-wrap {
   min-height: 100vh;
+  min-height: 100dvh;
+  height: 100dvh;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px 16px calc(24px + var(--safe-bottom));
+  overflow-y: auto;
+  padding: 14px 16px calc(14px + var(--safe-bottom));
   background: linear-gradient(160deg, var(--brand) 0%, var(--brand-2) 55%, #2a6f63 100%);
 }
 
 .login-card {
+  margin: auto;
   width: 100%;
   max-width: 420px;
   background: var(--card);
   border-radius: 20px;
-  padding: 28px 22px;
+  padding: 24px 22px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, .22);
 }
 
-.login-logo { width: 68px; height: 68px; border-radius: 18px; display: block; margin: 0 auto 12px; }
-.login-card h1 { margin: 0 0 4px; font-size: 1.24rem; text-align: center; color: var(--brand); }
-.login-card > p.muted { text-align: center; margin: 0 0 20px; font-size: .84rem; }
+.login-logo { width: 64px; height: 64px; border-radius: 18px; display: block; margin: 0 auto 10px; }
+.login-card h1 { margin: 0 0 4px; font-size: 1.2rem; text-align: center; color: var(--brand); }
+.login-card > p.muted { text-align: center; margin: 0 0 16px; font-size: .82rem; }
+.login-card .field { margin-bottom: 11px; }
+/* 16px يمنع تكبير الحقول تلقائياً عند الكتابة على الجوال. */
+.login-card input { font-size: 16px; }
+
+@media (max-height: 640px) {
+  .login-logo { width: 46px; height: 46px; margin-bottom: 6px; }
+  .login-card { padding: 16px 16px; border-radius: 16px; }
+  .login-card h1 { font-size: 1.06rem; }
+  .login-card > p.muted { margin-bottom: 10px; font-size: .78rem; }
+  .login-card .field { margin-bottom: 8px; }
+  .login-card .field > span { margin-bottom: 3px; font-size: .78rem; }
+  .login-card input { min-height: 42px; padding: 9px 11px; }
+  .login-card .btn { min-height: 42px; }
+}
 
 .field { display: block; margin-bottom: 14px; }
 .field > span { display: block; font-size: .82rem; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
@@ -300,6 +318,17 @@ table.data th, table.data td {
 table.data th { background: #eef3f2; color: var(--brand); font-weight: 700; position: sticky; top: 0; }
 table.data tr:last-child td { border-bottom: none; }
 table.data td.num { font-variant-numeric: tabular-nums; }
+
+/* ---------- ترقيم الصفحات ---------- */
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 0 2px;
+}
+.pager span { text-align: center; flex: 1; }
 
 /* ---------- نتائج البحث ---------- */
 

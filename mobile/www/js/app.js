@@ -90,6 +90,16 @@ document.addEventListener("click", (e) => {
   if (e.target.id === "modal-backdrop") closeModal();
 });
 
+/* أزرار ترقيم الصفحات المشتركة بين كل القوائم الطويلة. */
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-pager-prev],[data-pager-next]");
+  if (!button) return;
+  const key = button.dataset.pagerPrev || button.dataset.pagerNext;
+  if (!key) return;
+  pageState[key] = Math.max((pageState[key] || 1) + (button.dataset.pagerPrev ? -1 : 1), 1);
+  render();
+});
+
 function currentRole() {
   return (state.session && state.session.role) || (getIdentity() || {}).role || "";
 }
@@ -358,6 +368,35 @@ let ordersPage = 1;
 /* الطلبات المحددة للاعتماد الجماعي (بمعرّف العميل client_uuid). */
 let ordersSelection = new Set();
 const ORDERS_PAGE_SIZE = 25;
+
+/* ترقيم صفحات موحّد: كل قائمة طويلة (الموظفون، أقسام التقارير...) تُعرض صفحات. */
+const PAGE_SIZE = 25;
+const pageState = {};
+
+function resetPages() {
+  for (const key of Object.keys(pageState)) delete pageState[key];
+}
+
+function paged(items, key, pageSize = PAGE_SIZE) {
+  const total = items.length;
+  const totalPages = Math.max(Math.ceil(total / pageSize), 1);
+  const page = Math.min(Math.max(pageState[key] || 1, 1), totalPages);
+  pageState[key] = page;
+  const start = (page - 1) * pageSize;
+  return {
+    page,
+    totalPages,
+    total,
+    items: items.slice(start, start + pageSize),
+    pager: total > pageSize
+      ? `<div class="pager">
+          <button class="btn btn-ghost btn-sm" data-pager-prev="${key}" ${page <= 1 ? "disabled" : ""}>‹ السابق</button>
+          <span class="small muted">صفحة ${page} من ${totalPages} · ${total}</span>
+          <button class="btn btn-ghost btn-sm" data-pager-next="${key}" ${page >= totalPages ? "disabled" : ""}>التالي ›</button>
+        </div>`
+      : "",
+  };
+}
 
 /* تضمين كل الطلبات المحلية + سجل الخادم المحمَّل، مع تشغيل الفلاتر والبحث واستخراج صفحات العرض. */
 function filteredOrders() {
@@ -718,10 +757,11 @@ function buildResidentsReport(from = residentsRange.from, to = residentsRange.to
   };
 }
 
-function sectionTable(section) {
+function sectionTable(section, key = "table") {
+  const { items, pager } = paged(section.rows, key);
   return `<div class="table-wrap"><table class="data">
       <thead>${section.headers.map((h) => `<th>${esc(h)}</th>`).join("")}</thead>
-      <tbody>${section.rows.map((cells) => `<tr>${cells.map((c, i) => `<td class="${i ? "num" : ""}">${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+      <tbody>${items.map((cells) => `<tr>${cells.map((c, i) => `<td class="${i ? "num" : ""}">${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>${pager}`;
 }
 
 function reportsView() {
@@ -794,9 +834,9 @@ function reportsView() {
     </div>
 
     ${report.sections.length
-      ? report.sections.map((section) => `<div class="card">
+      ? report.sections.map((section, index) => `<div class="card">
           <h3 class="card-title">${esc(section.heading)}</h3>
-          ${sectionTable(section)}
+          ${sectionTable(section, `${reportTab}-${index}`)}
         </div>`).join("")
       : `<div class="empty"><div class="big">▤</div><p>لا توجد بيانات كافية لعرض التقرير في هذه الفترة.<br>أنشئ طلبات أو زامن البيانات من الخادم أولاً.</p></div>`}
     <p class="small muted center">التقرير مبني على الطلبات المحفوظة على هذا الجهاز. استخدم زر «تحديث من الخادم» لجلب طلبات الفترة كاملة.</p>`;
@@ -830,6 +870,7 @@ function bindReportsPage() {
       }
       if (residents) residentsRange = { from, to };
       else reportRange = { from, to };
+      resetPages();
       render();
     });
   }
@@ -1065,9 +1106,10 @@ VIEWS.settings = () => {
 VIEWS.employees = () => {
   const all = (state.snapshot && state.snapshot.employees) || [];
   const q = employeesQuery.trim().toLowerCase();
-  const list = q
+  const filtered = q
     ? all.filter((e) => `${e.employee_code} ${e.name} ${e.department || ""} ${e.phone || ""}`.toLowerCase().includes(q))
     : all;
+  const { items: list, pager, total } = paged(filtered, "employees");
   const canManage = ["admin", "supervisor"].includes(currentRole());
   return `
     <div class="card">
@@ -1076,7 +1118,7 @@ VIEWS.employees = () => {
       <label class="field"><span>بحث بالاسم أو الرقم أو الهاتف</span>
         <input type="search" id="employees-search" value="${esc(employeesQuery)}" placeholder="ابحث...">
       </label>
-      <p class="small">عدد السجلات المعروضة: <strong>${list.length}</strong> من ${all.length}</p>
+      <p class="small">عدد السجلات المعروضة: <strong>${total}</strong> من ${all.length}</p>
       ${canManage ? '<button class="btn btn-primary btn-block" id="employee-add">＋ إضافة موظف</button>' : ""}
     </div>
     <div class="card">
@@ -1090,6 +1132,7 @@ VIEWS.employees = () => {
           <div class="small">${emp.phone ? `<a href="tel:${esc(tel)}" dir="ltr">${esc(emp.phone)}</a>` : '<span class="muted">لا يوجد رقم</span>'}</div>
         </div>`;
       }).join("") : '<p class="small muted">لا توجد بيانات موظفين — تحقق من اتصال الخادم ثم مزامنة البيانات.</p>'}
+      ${pager}
     </div>`;
 };
 
@@ -1101,6 +1144,7 @@ function bindEmployeesPage() {
       clearTimeout(timer);
       timer = setTimeout(() => {
         employeesQuery = search.value;
+        pageState["employees"] = 1;
         render();
         const again = $("#employees-search");
         if (again) {
