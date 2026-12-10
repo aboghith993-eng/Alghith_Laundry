@@ -83,6 +83,14 @@
       </tbody>
     </table>
   </div>
+  {% set pager_args = request.args.to_dict() %}{% set _ = pager_args.pop('page', none) %}
+  {% if total_pages > 1 %}
+  <div class="pager no-print">
+    <a class="btn btn-ghost btn-small {% if page <= 1 %}disabled{% endif %}" href="{{ url_for('admin_orders', page=page-1, **pager_args) }}">‹ السابق</a>
+    <span class="muted small">صفحة {{ page }} من {{ total_pages }} · {{ total_count }} طلب</span>
+    <a class="btn btn-ghost btn-small {% if page >= total_pages %}disabled{% endif %}" href="{{ url_for('admin_orders', page=page+1, **pager_args) }}">التالي ›</a>
+  </div>
+  {% endif %}
 </section>
 {% endblock %}
 

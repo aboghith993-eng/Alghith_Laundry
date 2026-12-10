@@ -1044,14 +1044,17 @@ VIEWS.messages = () => {
         ? '<p class="small muted">جارٍ التحميل…</p>'
         : list.length === 0
           ? '<p class="small muted">لا توجد رسائل معلّقة.</p>'
-          : list.map((msg) => `
-            <div class="item-row">
-              <div>
-                <div class="small" dir="ltr">${esc(msg.phone)}</div>
-                <div class="item-meta">${esc(msg.message)}</div>
-              </div>
-              <span class="pill pill-local">شريحة ${esc(String(msg.sim_slot || 1))}</span>
-            </div>`).join("")}
+          : (() => {
+              const shown = paged(list, "sms-outbox", 20);
+              return shown.items.map((msg) => `
+                <div class="item-row">
+                  <div>
+                    <div class="small" dir="ltr">${esc(msg.phone)}</div>
+                    <div class="item-meta">${esc(msg.message)}</div>
+                  </div>
+                  <span class="pill pill-local">شريحة ${esc(String(msg.sim_slot || 1))}</span>
+                </div>`).join("") + shown.pager;
+            })()}
     </div>`;
 };
 

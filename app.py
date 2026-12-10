@@ -2556,9 +2556,18 @@ def reports() -> Any:
     approved_total = sum(float(r["subtotal"] or 0) for r in rows if r["status"] == "approved")
     order_ids = [row["id"] for row in rows]
     lines = order_items_bulk(order_ids)
+    # عرض جدول الطلبات صفحات؛ الخلاصة والإجماليات تبقى محسوبة من كل الصفوف.
+    per_page = 50
+    total_pages = max((len(rows) + per_page - 1) // per_page, 1)
+    page = min(max(request.args.get("page", type=int) or 1, 1), total_pages)
+    page_orders = rows[(page - 1) * per_page: page * per_page]
     return render_template(
         "reports.html",
         orders=rows,
+        page_orders=page_orders,
+        page=page,
+        total_pages=total_pages,
+        total_count=len(rows),
         lines=lines,
         date_from=start,
         date_to=end,
@@ -2782,6 +2791,19 @@ def admin_orders() -> Any:
             "(o.reference LIKE ? OR e.name LIKE ? OR e.employee_code LIKE ? OR o.person_name LIKE ? OR c.name LIKE ?)"
         )
         params.extend([like, like, like, like, like])
+    where = " AND ".join(conditions)
+    total = int(
+        db.execute(
+            "SELECT COUNT(*) AS c FROM laundry_orders o "
+            "JOIN employees e ON e.id=o.employee_id "
+            "JOIN companies c ON c.id=o.company_id WHERE " + where,
+            tuple(params),
+        ).fetchone()["c"]
+        or 0
+    )
+    per_page = 25
+    total_pages = max((total + per_page - 1) // per_page, 1)
+    page = min(max(request.args.get("page", type=int) or 1, 1), total_pages)
     sql = (
         "SELECT o.*, e.employee_code, e.name AS employee_name, e.department, "
         "c.name AS company_name, u.full_name AS creator_name "
@@ -2789,9 +2811,9 @@ def admin_orders() -> Any:
         "JOIN employees e ON e.id=o.employee_id "
         "JOIN companies c ON c.id=o.company_id "
         "LEFT JOIN users u ON u.id=o.created_by "
-        "WHERE " + " AND ".join(conditions) + " ORDER BY o.service_date DESC, o.id DESC LIMIT 1000"
+        "WHERE " + where + " ORDER BY o.service_date DESC, o.id DESC LIMIT ? OFFSET ?"
     )
-    rows = db.execute(sql, tuple(params)).fetchall()
+    rows = db.execute(sql, (*params, per_page, (page - 1) * per_page)).fetchall()
     companies = db.execute("SELECT id, code, name FROM companies ORDER BY name").fetchall()
     return render_template(
         "admin_orders.html",
@@ -2803,6 +2825,9 @@ def admin_orders() -> Any:
         fulfillment_filter=fulfillment_filter,
         company_filter=company_filter,
         q=search,
+        page=page,
+        total_pages=total_pages,
+        total_count=total,
     )
 
 
