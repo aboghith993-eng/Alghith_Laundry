@@ -7,7 +7,7 @@
       في الـ APK، ويحتفظ بآخر إصدار سليم في النسخة السابقة.
    ملفات index.html وlive.js نفسه لا تُحدَّث عن بُعد — كل الواجهة تُبنى من JS. */
 
-const BUNDLED_VERSION = "bundle-1.2.5"; // يُحدَّث مع كل إصدار APK جديد
+const BUNDLED_VERSION = "bundle-1.2.6"; // يُحدَّث مع كل إصدار APK جديد
 const DEFAULT_SERVER = "https://alghith-laundry.onrender.com";
 const KEY_LIVE = "ln_live_bundle"; // {version, entry, files:{path:code}}
 const KEY_CHECKED_AT = "ln_live_checked_at";
@@ -75,11 +75,11 @@ function storeBundle(bundle) {
   }
 }
 
-async function fetchManifest() {
+async function fetchFrom(base) {
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS) : null;
   try {
-    const res = await fetch(`${serverBase()}/api/mobile/ota/manifest`, {
+    const res = await fetch(`${base}/api/mobile/ota/manifest`, {
       method: "GET",
       cache: "no-store",
       signal: controller ? controller.signal : undefined,
@@ -95,6 +95,27 @@ async function fetchManifest() {
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+async function fetchManifest() {
+  const base = serverBase();
+  const data = await fetchFrom(base);
+  if (data) return data;
+  // عنوان محفوظ لا يستجيب: جرّب الخادم المدمج في التطبيق.
+  if (DEFAULT_SERVER && base !== DEFAULT_SERVER) {
+    const fallback = await fetchFrom(DEFAULT_SERVER);
+    if (fallback) {
+      try {
+        const cfg = JSON.parse(localStorage.getItem("ln_config") || "{}");
+        cfg.server_url = DEFAULT_SERVER;
+        localStorage.setItem("ln_config", JSON.stringify(cfg));
+      } catch {
+        /* تجاهل */
+      }
+      return fallback;
+    }
+  }
+  return null;
 }
 
 /* تحويل نص الملفات إلى وحدات Blob مع إعادة كتابة الاستيرادات النسبية (./x.js)

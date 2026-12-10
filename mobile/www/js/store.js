@@ -315,35 +315,51 @@ async function rawRequest(path, { method = "GET", body, timeoutMs = 45000, auth 
   if (auth && state.tokens && state.tokens.access_token) {
     headers.Authorization = `Bearer ${state.tokens.access_token}`;
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${base}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: controller.signal,
-    });
-    const text = await res.text();
-    let data = null;
+
+  const attempt = async (target) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      data = text;
+      const res = await fetch(`${target}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const text = await res.text();
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = text;
+      }
+      return { status: res.status, ok: res.ok, data, code: res.ok ? "ok" : `http_${res.status}` };
+    } catch (err) {
+      const aborted = err?.name === "AbortError";
+      return {
+        status: 0,
+        ok: false,
+        data: null,
+        code: aborted ? "timeout" : "unreachable",
+        error: aborted ? "انتهت مهلة الاتصال بالخادم." : "تعذر الوصول إلى الخادم.",
+      };
+    } finally {
+      clearTimeout(timer);
     }
-    return { status: res.status, ok: res.ok, data, code: res.ok ? "ok" : `http_${res.status}` };
-  } catch (err) {
-    const aborted = err?.name === "AbortError";
-    return {
-      status: 0,
-      ok: false,
-      data: null,
-      code: aborted ? "timeout" : "unreachable",
-      error: aborted ? "انتهت مهلة الاتصال بالخادم." : "تعذر الوصول إلى الخادم.",
-    };
-  } finally {
-    clearTimeout(timer);
+  };
+
+  const result = await attempt(base);
+  // عنوان محفوظ على الجهاز لا يستجيب: جرّب عنوان الخادم المدمج في التطبيق
+  // واحفظه إن نجح، حتى لا يبقى التطبيق عالقاً على عنوان قديم أو خاطئ.
+  const fallback = BUILD_DEFAULT_SERVER ? normalizeBaseUrl(BUILD_DEFAULT_SERVER) : "";
+  if (!result.ok && result.status === 0 && fallback && fallback !== base) {
+    const retry = await attempt(fallback);
+    if (retry.ok || retry.status !== 0) {
+      saveConfig({ server_url: fallback });
+      return retry;
+    }
   }
+  return result;
 }
 
 async function refreshTokens() {
@@ -386,6 +402,8 @@ export async function tryOnlineLogin(username, password) {
     method: "POST",
     body: { username, password },
     auth: false,
+    // إقلاع Render المجاني يستغرق أحياناً أكثر من دقيقة قبل أول رد.
+    timeoutMs: 75000,
   });
   if (res.ok && res.data && res.data.user) {
     storeSession(res.data.user, {
@@ -404,9 +422,11 @@ export async function testServerConnection() {
   if (!base) {
     return { ok: false, code: "no_server", error: "لم يتم ضبط عنوان الخادم بعد." };
   }
-  const res = await rawRequest("/api/mobile/ping", { auth: false, timeoutMs: 12000 });
-  if (res.ok) return { ok: true, base, latency: Date.now() };
-  return { ok: false, code: res.code, base, error: res.error || `status=${res.status}` };
+  const res = await rawRequest("/api/mobile/ping", { auth: false, timeoutMs: 60000 });
+  // قد يكون rawRequest انتقل إلى عنوان بديل بعد فشل العنوان المحفوظ.
+  const usedBase = backendBaseUrl();
+  if (res.ok) return { ok: true, base: usedBase, latency: Date.now() };
+  return { ok: false, code: res.code, base: usedBase, error: res.error || `status=${res.status}` };
 }
 
 /* ---------- النسخة المحلية (snapshot) ---------- */
