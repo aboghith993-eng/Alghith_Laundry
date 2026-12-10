@@ -21,7 +21,12 @@ function bridge() {
 
 export function smsAvailable() {
   const native = bridge();
-  return !!(native && typeof native.sendSms === "function");
+  // الجسر القديم (قبل 1.2.4) لا يدعم الإبلاغ بنتيجة الإرسال ولا قائمة الشرائح.
+  return !!(
+    native &&
+    typeof native.sendSms === "function" &&
+    typeof native.listSmsSubscriptions === "function"
+  );
 }
 
 /** الشرائح الفعّالة في الجهاز (مصفوفة فارغة في المتصفح العادي). */

@@ -166,7 +166,7 @@ function setPage(page) {
     t.classList.toggle("active", active);
   });
   const titles = {
-    home: "الرئيسية", new: "طلب جديد", orders: "الطلبات", employees: "الموظفون", reports: "التقارير",
+    home: "الرئيسية", new: "طلب جديد", orders: "الطلبات", employees: "الموظفون", messages: "رسائل SMS", reports: "التقارير",
     residents: "تقرير الساكنين", settings: "الإعدادات", account: "حسابي", services: "الخدمات والأسعار",
     users: "المستخدمون والصلاحيات",
   };
@@ -182,6 +182,7 @@ function render() {
   container.innerHTML = view ? view() : "";
   if (currentPage === "new") bindNewOrderPage();
   if (currentPage === "employees") bindEmployeesPage();
+  if (currentPage === "messages") bindMessagesPage();
   if (currentPage === "orders") bindOrdersPage();
   if (currentPage === "settings" || currentPage === "account") bindSettingsPage();
   if (currentPage === "reports" || currentPage === "residents") bindReportsPage();
@@ -337,7 +338,7 @@ VIEWS.home = () => {
         <button class="btn btn-ghost" data-go="employees">👥 الموظفون</button>
         <button class="btn btn-ghost" data-go="reports">▤ تقرير الكميات</button>
         <button class="btn btn-ghost" data-go="residents">⌂ تقرير الساكنين</button>
-        <button class="btn btn-ghost" data-go="account">📱 رسائل SMS</button>
+        <button class="btn btn-ghost" data-go="messages">📱 رسائل SMS</button>
         <button class="btn btn-ghost" data-go="account">👤 حسابي</button>
         ${admin ? `<button class="btn btn-ghost" data-go="services">🏷 الخدمات والأسعار</button>
         <button class="btn btn-ghost" data-go="settings">⚙ الإعدادات</button>` : ""}
@@ -987,31 +988,83 @@ function appUpdateCard() {
 }
 
 function smsCard(admin = false) {
-  const available = smsAvailable();
-  // في المتصفح العادي لا يوجد جسر أصلي: تظهر إعدادات النص للمدير فقط.
-  if (!available && !admin) return "";
-  const granted = available && hasSmsPermission();
-  const sims = available ? smsSubscriptions() : [];
-  const templateField = admin
-    ? `<label class="field"><span>نص رسالة التأكيد</span>
-         <textarea id="cfg-sms-template" rows="3">${esc(smsTemplate())}</textarea>
-         <small class="muted">المتغيرات: {employee}، {reference}، {date}، {company}</small>
-       </label>
-       <button class="btn btn-ghost btn-sm" id="cfg-sms-template-save">حفظ نص الرسالة</button>`
-    : "";
-  const sendSection = available
-    ? `<p class="small">إذن الإرسال: <strong>${granted ? "ممنوح" : "غير ممنوح"}</strong></p>
-       ${sims.length ? `<p class="small muted">الشرائح المكتشفة: ${sims.map((sim) => `${esc(sim.displayName || sim.carrierName || "")} (${esc(String(Number(sim.simSlotIndex) + 1))})${sim.number ? " · " + esc(sim.number) : ""}`).join(" · ")}</p>` : ""}
-       ${granted ? "" : '<button class="btn btn-ghost btn-block" id="cfg-sms-perm">منح إذن إرسال الرسائل</button>'}
-       <button class="btn btn-primary btn-block" id="cfg-sms-send">إرسال الرسائل المعلّقة الآن</button>`
-    : `<div class="alert alert-info">إرسال الرسائل من شريحة الجوال متاح داخل تطبيق Android فقط. يمكنك هنا تعديل نص الرسالة، وتظهر أزرار الإذن والإرسال عند فتح التطبيق على الجوال.</div>`;
   return `
     <div class="card">
       <h3 class="card-title">رسائل تأكيد الاعتماد</h3>
-      <p class="small muted">تُرسل للموظف بعد اعتماد طلبه من شريحة الجوال المختارة عند تسجيل الطلب.</p>
-      ${sendSection}
-      ${templateField}
+      <p class="small muted">تُرسل للموظف بعد اعتماد طلبه من شريحة الجوال${admin ? "، ومتابعة الرسائل المعلّقة وتعديل نصها" : ""}.</p>
+      <button class="btn btn-primary btn-block" data-go="messages">فتح واجهة الرسائل</button>
     </div>`;
+}
+
+/* ---------- واجهة الرسائل: القائمة والمعلّق وإعدادات الإرسال ---------- */
+
+let smsMessages = null; // null = لم تُجلب بعد
+let smsLoading = false;
+
+async function loadSmsMessages() {
+  if (smsLoading) return;
+  smsLoading = true;
+  try {
+    const res = await apiRequest("/api/sms/outbox");
+    smsMessages = res.ok && res.data && Array.isArray(res.data.messages) ? res.data.messages : [];
+  } catch {
+    smsMessages = [];
+  } finally {
+    smsLoading = false;
+    if (currentPage === "messages") render();
+  }
+}
+
+VIEWS.messages = () => {
+  const available = smsAvailable();
+  const granted = available && hasSmsPermission();
+  const sims = available ? smsSubscriptions() : [];
+  const admin = isAdmin();
+  const list = smsMessages;
+  return `
+    <div class="card">
+      <h3 class="card-title">رسائل تأكيد الاعتماد</h3>
+      <p class="small muted">تُنشأ تلقائياً عند اعتماد الطلب وتُرسل من شريحة الجوال المختارة عند تسجيل الطلب.</p>
+      ${available ? `
+        <p class="small">إذن الإرسال: <strong>${granted ? "ممنوح" : "غير ممنوح"}</strong></p>
+        ${sims.length ? `<p class="small muted">الشرائح المكتشفة: ${sims.map((sim) => `${esc(sim.displayName || sim.carrierName || "")} (${esc(String(Number(sim.simSlotIndex) + 1))})${sim.number ? " · " + esc(sim.number) : ""}`).join(" · ")}</p>` : ""}
+        ${granted ? "" : '<button class="btn btn-ghost btn-block" id="cfg-sms-perm">منح إذن إرسال الرسائل</button>'}
+        <button class="btn btn-primary btn-block" id="cfg-sms-send">إرسال الرسائل المعلّقة الآن</button>`
+      : `<div class="alert alert-info">الإرسال من شريحة الجوال متاح في تطبيق Android المحدَّث فقط. هنا يمكنك متابعة الرسائل المعلّقة${admin ? " وتعديل نصها" : ""}.</div>`}
+      ${admin ? `<label class="field"><span>نص رسالة التأكيد</span>
+        <textarea id="cfg-sms-template" rows="3">${esc(smsTemplate())}</textarea>
+        <small class="muted">المتغيرات: {employee}، {reference}، {date}، {company}</small>
+      </label>
+      <button class="btn btn-ghost btn-sm" id="cfg-sms-template-save">حفظ نص الرسالة</button>` : ""}
+    </div>
+    <div class="card">
+      <h3 class="card-title">الرسائل المعلّقة${list ? ` (${list.length})` : ""}</h3>
+      <button class="btn btn-ghost btn-sm" id="sms-refresh">تحديث القائمة</button>
+      ${list === null
+        ? '<p class="small muted">جارٍ التحميل…</p>'
+        : list.length === 0
+          ? '<p class="small muted">لا توجد رسائل معلّقة.</p>'
+          : list.map((msg) => `
+            <div class="item-row">
+              <div>
+                <div class="small" dir="ltr">${esc(msg.phone)}</div>
+                <div class="item-meta">${esc(msg.message)}</div>
+              </div>
+              <span class="pill pill-local">شريحة ${esc(String(msg.sim_slot || 1))}</span>
+            </div>`).join("")}
+    </div>`;
+};
+
+function bindMessagesPage() {
+  bindSmsActions();
+  const refresh = $("#sms-refresh");
+  if (refresh) {
+    refresh.addEventListener("click", () => {
+      smsMessages = null;
+      render();
+    });
+  }
+  if (smsMessages === null) loadSmsMessages();
 }
 
 VIEWS.account = () => {
@@ -1124,12 +1177,20 @@ VIEWS.employees = () => {
     <div class="card">
       ${list.length ? list.map((emp) => {
         const tel = String(emp.phone || "").replace(/[^\d+]/g, "");
-        return `<div class="item-row">
-          <div>
-            <div><strong>${esc(emp.name)}</strong> <span class="small muted">${esc(emp.employee_code)}</span></div>
-            <div class="item-meta">${esc(emp.department || emp.company || "-")}${emp.service_type ? " · " + esc(emp.service_type) : ""}</div>
+        return `<div class="employee-item">
+          <div class="item-row">
+            <div>
+              <div><strong>${esc(emp.name)}</strong> <span class="small muted">${esc(emp.employee_code)}</span>
+                ${emp.active === false ? '<span class="pill pill-local">موقوف</span>' : ""}</div>
+              <div class="item-meta">${esc(emp.department || emp.company || "-")}${emp.service_type ? " · " + esc(emp.service_type) : ""}</div>
+            </div>
+            <div class="small">${emp.phone ? `<a href="tel:${esc(tel)}" dir="ltr">${esc(emp.phone)}</a>` : '<span class="muted">لا يوجد رقم</span>'}</div>
           </div>
-          <div class="small">${emp.phone ? `<a href="tel:${esc(tel)}" dir="ltr">${esc(emp.phone)}</a>` : '<span class="muted">لا يوجد رقم</span>'}</div>
+          ${canManage ? `<div class="employee-actions">
+            <button class="btn btn-ghost btn-sm" data-employee-edit="${emp.id}">تعديل</button>
+            <button class="btn btn-ghost btn-sm" data-employee-toggle="${emp.id}">${emp.active === false ? "تفعيل" : "إيقاف"}</button>
+            ${emp.person_type === "general" ? "" : `<button class="btn btn-danger btn-sm" data-employee-delete="${emp.id}">حذف</button>`}
+          </div>` : ""}
         </div>`;
       }).join("") : '<p class="small muted">لا توجد بيانات موظفين — تحقق من اتصال الخادم ثم مزامنة البيانات.</p>'}
       ${pager}
@@ -1189,7 +1250,7 @@ function bindEmployeesPage() {
         const res = await apiRequest("/api/employees", { method: "POST", body });
         button.disabled = false;
         if (!res.ok) {
-          toast(res.error || "تعذر إضافة الموظف.", "err");
+          toast(res.data?.error || res.error || "تعذر إضافة الموظف.", "err");
           return;
         }
         closeModal();
@@ -1199,6 +1260,86 @@ function bindEmployeesPage() {
       });
     });
   }
+
+  $$("[data-employee-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const emp = (state.snapshot?.employees || []).find((e) => String(e.id) === String(btn.dataset.employeeEdit));
+      if (!emp) return;
+      openModal(`
+        <h3>تعديل بيانات الموظف</h3>
+        <label class="field"><span>رقم الموظف *</span><input id="emp-edit-code" dir="ltr" value="${esc(emp.employee_code || "")}"></label>
+        <label class="field"><span>الاسم *</span><input id="emp-edit-name" value="${esc(emp.name || "")}"></label>
+        <div class="grid-2">
+          <label class="field"><span>الشركة / جهة العمل</span><input id="emp-edit-company" value="${esc(emp.company || "")}"></label>
+          <label class="field"><span>القسم / الإدارة</span><input id="emp-edit-department" value="${esc(emp.department || "")}"></label>
+        </div>
+        <label class="field"><span>رقم الهاتف</span><input id="emp-edit-phone" inputmode="tel" dir="ltr" value="${esc(emp.phone || "")}"></label>
+        <label class="field"><span>ملاحظات</span><textarea id="emp-edit-notes" rows="2">${esc(emp.notes || "")}</textarea></label>
+        <div class="modal-actions">
+          <button class="btn btn-primary" id="emp-edit-save">حفظ التعديلات</button>
+          <button class="btn btn-ghost" data-modal-close>إلغاء</button>
+        </div>`);
+      $("#modal-box [data-modal-close]").addEventListener("click", closeModal);
+      $("#emp-edit-save").addEventListener("click", async () => {
+        const body = {
+          employee_code: $("#emp-edit-code").value.trim(),
+          name: $("#emp-edit-name").value.trim(),
+          company: $("#emp-edit-company").value.trim(),
+          department: $("#emp-edit-department").value.trim(),
+          phone: $("#emp-edit-phone").value.trim(),
+          notes: $("#emp-edit-notes").value.trim(),
+          person_type: emp.person_type || "company",
+        };
+        if (!body.employee_code || !body.name) {
+          toast("رقم الموظف والاسم مطلوبان.", "err");
+          return;
+        }
+        const button = $("#emp-edit-save");
+        button.disabled = true;
+        const res = await apiRequest(`/api/employees/${emp.id}`, { method: "PUT", body });
+        button.disabled = false;
+        if (!res.ok) {
+          toast(res.data?.error || res.error || "تعذر تحديث السجل.", "err");
+          return;
+        }
+        closeModal();
+        toast("تم تحديث بيانات الموظف.", "ok");
+        if (isOnline()) await syncSnapshotFromServer().catch(() => null);
+        render();
+      });
+    });
+  });
+
+  $$("[data-employee-toggle]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      const res = await apiRequest(`/api/employees/${btn.dataset.employeeToggle}/toggle`, { method: "POST" });
+      btn.disabled = false;
+      if (!res.ok) {
+        toast(res.data?.error || res.error || "تعذر تحديث الحالة.", "err");
+        return;
+      }
+      toast("تم تحديث حالة السجل.", "ok");
+      if (isOnline()) await syncSnapshotFromServer().catch(() => null);
+      render();
+    });
+  });
+
+  $$("[data-employee-delete]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!window.confirm("هل تريد حذف هذا الموظف نهائياً؟")) return;
+      btn.disabled = true;
+      const res = await apiRequest(`/api/employees/${btn.dataset.employeeDelete}`, { method: "DELETE" });
+      btn.disabled = false;
+      if (!res.ok) {
+        toast(res.data?.error || res.error || "تعذر حذف السجل.", "err");
+        return;
+      }
+      toast("تم حذف السجل.", "ok");
+      if (isOnline()) await syncSnapshotFromServer().catch(() => null);
+      render();
+    });
+  });
 }
 
 /* ---------- الخدمات والأسعار (مدير النظام) ---------- */
@@ -1604,6 +1745,11 @@ function bindSettingsPage() {
       }
     });
   }
+  bindSmsActions();
+}
+
+/* أزرار الإذن والإرسال وتعديل النص — مشتركة بين صفحة الرسائل والإعدادات. */
+function bindSmsActions() {
   const smsPermBtn = $("#cfg-sms-perm");
   if (smsPermBtn) {
     smsPermBtn.addEventListener("click", () => {
@@ -1618,6 +1764,7 @@ function bindSettingsPage() {
       smsSendBtn.disabled = false;
       if (result.waitingPermission) toast("بعد منح الإذن اضغط الإرسال مرة أخرى.", "warn");
       else toast(`تم إرسال ${result.sent} رسالة · فشل ${result.failed}.`, "ok");
+      smsMessages = null;
       render();
     });
   }
@@ -1641,7 +1788,7 @@ function bindSettingsPage() {
       });
       smsTemplateSave.disabled = false;
       if (!res.ok) {
-        toast(res.error || "تعذر حفظ نص الرسالة.", "err");
+        toast(res.data?.error || res.error || "تعذر حفظ نص الرسالة.", "err");
         return;
       }
       toast("تم حفظ نص الرسالة.", "ok");

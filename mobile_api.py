@@ -1748,6 +1748,33 @@ def api_employee_update(employee_id: int) -> Any:
     return jsonify({"ok": True, "message": "تم تحديث بيانات السجل."})
 
 
+@bp.route("/api/employees/<int:employee_id>", methods=["DELETE"])
+@api_roles_required("admin")
+def api_employee_delete(employee_id: int) -> Any:
+    """حذف سجل موظف بلا طلبات؛ عند وجود طلبات يُطلب إيقافه بدل الحذف."""
+    from app import get_db
+
+    db = get_db()
+    company_id = int(g.api_user["company_id"])
+    row = db.execute(
+        "SELECT id, person_type FROM employees WHERE id=? AND company_id=?",
+        (employee_id, company_id),
+    ).fetchone()
+    if not row:
+        return _json_error("السجل غير موجود.", 404)
+    if row["person_type"] == "general":
+        return _json_error("لا يمكن حذف سجل الموظف العام.", 400)
+    used = db.execute(
+        "SELECT COUNT(*) AS c FROM laundry_orders WHERE employee_id=? AND company_id=?",
+        (employee_id, company_id),
+    ).fetchone()
+    if int(used["c"] or 0):
+        return _json_error("لهذا الموظف طلبات مسجّلة ولا يمكن حذفه — أوقف سجله بدل الحذف.", 400)
+    db.execute("DELETE FROM employees WHERE id=? AND company_id=?", (employee_id, company_id))
+    db.commit()
+    return jsonify({"ok": True, "message": "تم حذف السجل."})
+
+
 @bp.route("/api/employees/<int:employee_id>/toggle", methods=["POST"])
 @api_roles_required("admin", "supervisor")
 def api_employee_toggle(employee_id: int) -> Any:

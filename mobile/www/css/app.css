@@ -319,6 +319,13 @@ table.data th { background: #eef3f2; color: var(--brand); font-weight: 700; posi
 table.data tr:last-child td { border-bottom: none; }
 table.data td.num { font-variant-numeric: tabular-nums; }
 
+/* ---------- عناصر الموظفين ---------- */
+
+.employee-item { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.employee-item:last-child { border-bottom: none; }
+.employee-item .item-row { padding: 0; border-bottom: none; }
+.employee-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+
 /* ---------- ترقيم الصفحات ---------- */
 
 .pager {
