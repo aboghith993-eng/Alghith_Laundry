@@ -946,9 +946,11 @@ function appUpdateCard() {
 }
 
 function smsCard(admin = false) {
-  if (!smsAvailable()) return "";
-  const granted = hasSmsPermission();
-  const sims = smsSubscriptions();
+  const available = smsAvailable();
+  // في المتصفح العادي لا يوجد جسر أصلي: تظهر إعدادات النص للمدير فقط.
+  if (!available && !admin) return "";
+  const granted = available && hasSmsPermission();
+  const sims = available ? smsSubscriptions() : [];
   const templateField = admin
     ? `<label class="field"><span>نص رسالة التأكيد</span>
          <textarea id="cfg-sms-template" rows="3">${esc(smsTemplate())}</textarea>
@@ -956,14 +958,17 @@ function smsCard(admin = false) {
        </label>
        <button class="btn btn-ghost btn-sm" id="cfg-sms-template-save">حفظ نص الرسالة</button>`
     : "";
+  const sendSection = available
+    ? `<p class="small">إذن الإرسال: <strong>${granted ? "ممنوح" : "غير ممنوح"}</strong></p>
+       ${sims.length ? `<p class="small muted">الشرائح المكتشفة: ${sims.map((sim) => `${esc(sim.displayName || sim.carrierName || "")} (${esc(String(Number(sim.simSlotIndex) + 1))})${sim.number ? " · " + esc(sim.number) : ""}`).join(" · ")}</p>` : ""}
+       ${granted ? "" : '<button class="btn btn-ghost btn-block" id="cfg-sms-perm">منح إذن إرسال الرسائل</button>'}
+       <button class="btn btn-primary btn-block" id="cfg-sms-send">إرسال الرسائل المعلّقة الآن</button>`
+    : `<div class="alert alert-info">إرسال الرسائل من شريحة الجوال متاح داخل تطبيق Android فقط. يمكنك هنا تعديل نص الرسالة، وتظهر أزرار الإذن والإرسال عند فتح التطبيق على الجوال.</div>`;
   return `
     <div class="card">
       <h3 class="card-title">رسائل تأكيد الاعتماد</h3>
       <p class="small muted">تُرسل للموظف بعد اعتماد طلبه من شريحة الجوال المختارة عند تسجيل الطلب.</p>
-      <p class="small">إذن الإرسال: <strong>${granted ? "ممنوح" : "غير ممنوح"}</strong></p>
-      ${sims.length ? `<p class="small muted">الشرائح المكتشفة: ${sims.map((sim) => `${esc(sim.displayName || sim.carrierName || "")} (${esc(String(Number(sim.simSlotIndex) + 1))})${sim.number ? " · " + esc(sim.number) : ""}`).join(" · ")}</p>` : ""}
-      ${granted ? "" : '<button class="btn btn-ghost btn-block" id="cfg-sms-perm">منح إذن إرسال الرسائل</button>'}
-      <button class="btn btn-primary btn-block" id="cfg-sms-send">إرسال الرسائل المعلّقة الآن</button>
+      ${sendSection}
       ${templateField}
     </div>`;
 }
