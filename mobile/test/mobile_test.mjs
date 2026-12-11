@@ -279,6 +279,12 @@ try {
     remainingTotal: 1,
   });
   check("رسالة التسليم تكامل بالمستلم", partial.includes("المستلم: محمد أحمد"));
+  check("رسالة تسليم شخص آخر تنسب القطع للموظف", deliverySms({
+    employeeName: "محمد أحمد",
+    receiverName: "عبدالله",
+    sameReceiver: false,
+    lines: [{ name: "بطانية", unit: "قطعة", quantity: 2 }],
+  }).includes("تم تسليم قطع الموظف محمد أحمد النظيفة"));
   check("رسالة التسليم توضح التسليم الجزئي", partial.includes("تسليم جزئي") && partial.includes("المتبقي 1 قطعة"));
   check("رسالة التسليم تكامل بالمستلم الآخر", deliverySms({
     receiverName: "عبدالله",

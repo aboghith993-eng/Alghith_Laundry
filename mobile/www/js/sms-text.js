@@ -41,8 +41,11 @@ export function deliverySms({
   remainingTotal = 0,
 }) {
   const total = totalOf(lines);
+  const intro = sameReceiver
+    ? `${employeeName ? employeeName + "، " : ""}تم تسليم قطعكم النظيفة عدد ${formatQty(total)} قطعة:`
+    : `تم تسليم قطع الموظف ${employeeName || ""} النظيفة عدد ${formatQty(total)} قطعة:`.replace("  ", " ");
   const parts = [
-    `${employeeName ? employeeName + "، " : ""}تم تسليم قطعكم النظيفة عدد ${formatQty(total)} قطعة:`,
+    intro,
     ...linesText(lines),
     `المستلم: ${receiverName || (sameReceiver ? employeeName : "غير محدد")}`,
   ];

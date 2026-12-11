@@ -2434,9 +2434,10 @@ function notifyDeliverySms({ order, pieces, receiverKind, receiverName, receiver
     const fresh = getOrderByUuid(order.client_uuid) || order;
     const lines = pieces
       .map((piece) => {
-        const entry = Object.entries(fresh.items || {}).find(([, line]) => (
+        const entry = Object.entries(fresh.items || {}).find(([key, line]) => (
           (piece.id != null && line.id != null && String(line.id) === String(piece.id))
           || (piece.service_item_id != null && String(line.service_item_id) === String(piece.service_item_id))
+          || (piece.service_item_id != null && String(key) === String(piece.service_item_id))
         ));
         const line = entry ? entry[1] : {};
         return { ...serviceNameFor(entry ? entry[0] : "", line), quantity: Number(piece.quantity) || 0 };
