@@ -2396,7 +2396,10 @@ function notifyReceiptSms(order, employee) {
 function notifyDeliverySms({ order, pieces, receiverKind, receiverName, receiverPhone }) {
   try {
     const employee = (state.snapshot?.employees || []).find((e) => String(e.id) === String(order.employee_id));
-    const phone = receiverKind === "other" ? receiverPhone : ((employee && employee.phone) || "");
+    // الرقم المكتوب في النافذة هو الوجهة؛ للمستلم الآخر لا نرجع لرقم الموظف.
+    const phone = receiverKind === "other"
+      ? receiverPhone
+      : (receiverPhone || ((employee && employee.phone) || ""));
     const fresh = getOrderByUuid(order.client_uuid) || order;
     const lines = pieces
       .map((piece) => {
@@ -2907,8 +2910,9 @@ async function showDeliverModal(order) {
     <label class="field hidden" id="deliver-other-wrap"><span>اسم المستلم الآخر</span>
       <input type="text" id="deliver-receiver-name" placeholder="اكتب اسم المستلم">
     </label>
-    <label class="field hidden" id="deliver-other-phone-wrap"><span>رقم جوال المستلم (للرسالة النصية)</span>
-      <input type="tel" id="deliver-receiver-phone" dir="ltr" inputmode="tel" placeholder="مثال: 77xxxxxxx">
+    <label class="field"><span>رقم جوال المستلم للرسالة</span>
+      <input type="tel" id="deliver-receiver-phone" dir="ltr" inputmode="tel" value="${esc(emp && emp.phone ? emp.phone : "")}" placeholder="مثال: 77xxxxxxx">
+      <small class="muted" id="deliver-phone-hint">افتراضياً رقم الموظف نفسه؛ غيّره إن كان المستلم شخصاً آخر.</small>
     </label>
     <div class="modal-actions">
       <button class="btn btn-primary" id="deliver-save">تأكيد التسليم</button>
@@ -2918,7 +2922,17 @@ async function showDeliverModal(order) {
   kindSelect.addEventListener("change", () => {
     const isOther = kindSelect.value === "other";
     $("#deliver-other-wrap").classList.toggle("hidden", !isOther);
-    $("#deliver-other-phone-wrap").classList.toggle("hidden", !isOther);
+    const phoneInput = $("#deliver-receiver-phone");
+    const hint = $("#deliver-phone-hint");
+    const employeePhone = emp && emp.phone ? emp.phone : "";
+    if (isOther) {
+      // لا نترك رقم الموظف في الحقل حتى لا تصل رسالة شخص آخر إليه بالخطأ.
+      if (phoneInput.value.trim() === employeePhone) phoneInput.value = "";
+      if (hint) hint.textContent = "أدخل رقم جوال المستلم الآخر لتصل الرسالة إليه.";
+    } else {
+      phoneInput.value = employeePhone;
+      if (hint) hint.textContent = "افتراضياً رقم الموظف نفسه؛ غيّره إن كان المستلم شخصاً آخر.";
+    }
   });
   $("#modal-box [data-modal-close]").addEventListener("click", closeModal);
   $("#deliver-save").addEventListener("click", async () => {
@@ -2962,9 +2976,7 @@ async function showDeliverModal(order) {
       return;
     }
     // رسالة التسليم من شريحة الجهاز مباشرة (كاملة أو جزئية) قبل أي مزامنة.
-    const receiverPhone = receiverKind === "other"
-      ? ($("#deliver-receiver-phone").value || "").trim()
-      : "";
+    const receiverPhone = ($("#deliver-receiver-phone").value || "").trim();
     notifyDeliverySms({ order: current, pieces, receiverKind, receiverName, receiverPhone });
     const res = await syncActions();
     actionFeedback(res, "تم تسجيل التسليم.", "تم حفظ التسليم وسيُرسل عند عودة الاتصال.");
