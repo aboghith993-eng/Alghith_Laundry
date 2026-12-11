@@ -7,7 +7,7 @@
       في الـ APK، ويحتفظ بآخر إصدار سليم في النسخة السابقة.
    ملفات index.html وlive.js نفسه لا تُحدَّث عن بُعد — كل الواجهة تُبنى من JS. */
 
-const BUNDLED_VERSION = "bundle-1.2.6"; // يُحدَّث مع كل إصدار APK جديد
+const BUNDLED_VERSION = "bundle-1.2.7"; // يُحدَّث مع كل إصدار APK جديد
 const DEFAULT_SERVER = "https://alghith-laundry.onrender.com";
 const KEY_LIVE = "ln_live_bundle"; // {version, entry, files:{path:code}}
 const KEY_CHECKED_AT = "ln_live_checked_at";
@@ -278,6 +278,7 @@ window.LaundryLive = {
       injectCss(target);
       await importBundle(target);
       markBooted(target.version);
+      hideBootSplash();
       return;
     } catch (err) {
       console.error("[live] فشل تشغيل الإصدار المحدَّث، التراجع للنسخة المدمجة:", err);
@@ -293,8 +294,17 @@ window.LaundryLive = {
     markBooted(BUNDLED_VERSION);
   } catch (err) {
     console.error("[live] فشل إقلاع النسخة المدمجة:", err);
+  } finally {
+    hideBootSplash();
   }
 })();
+
+/* إخفاء غطاء الإقلاع بعد تجهيز الواجهة، مع مهلة أمان إن تعطّل التحميل. */
+function hideBootSplash() {
+  const splash = document.getElementById("boot-splash");
+  if (splash) splash.remove();
+}
+setTimeout(hideBootSplash, 8000);
 
 /* صفحات آمنة لإعادة التشغيل التلقائي بعد التحديث (ليست نماذج إدخال قيد الكتابة). */
 const SAFE_PAGES = new Set([

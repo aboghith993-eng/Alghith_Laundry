@@ -246,5 +246,47 @@ try {
   check("شاشة التقارير تحتوي أزرار التصدير", false, String(err.message));
 }
 
+console.log("\n== 14) نصوص رسائل الاستلام والتسليم (تعمل دون إنترنت) ==");
+try {
+  const { receiptSms, deliverySms, formatQty } = await import("../www/js/sms-text.js");
+  const received = receiptSms({
+    employeeName: "محمد أحمد",
+    companyName: "مغسلة الشركة",
+    reference: "LND-2612-000123",
+    lines: [
+      { name: "ملاية", unit: "قطعة", quantity: 2 },
+      { name: "بطانية", unit: "قطعة", quantity: 1 },
+    ],
+  });
+  check("رسالة الاستلام تذكر الموظف", received.includes("محمد أحمد"));
+  check("رسالة الاستلام تجمع عدد القطع", received.includes("عدد 3 قطعة"));
+  check("رسالة الاستلام تفصّل الأصناف", received.includes("- ملاية: 2 قطعة") && received.includes("- بطانية: 1 قطعة"));
+  check("رسالة الاستلام تحمل رقم الطلب", received.includes("LND-2612-000123"));
+
+  const partial = deliverySms({
+    employeeName: "محمد أحمد",
+    companyName: "مغسلة الشركة",
+    reference: "LND-2612-000123",
+    receiverName: "محمد أحمد",
+    sameReceiver: true,
+    lines: [{ name: "ملاية", unit: "قطعة", quantity: 2 }],
+    remainingTotal: 1,
+  });
+  check("رسالة التسليم تكامل بالمستلم", partial.includes("المستلم: محمد أحمد"));
+  check("رسالة التسليم توضح التسليم الجزئي", partial.includes("تسليم جزئي") && partial.includes("المتبقي 1 قطعة"));
+  check("رسالة التسليم تكامل بالمستلم الآخر", deliverySms({
+    receiverName: "عبدالله",
+    sameReceiver: false,
+    lines: [{ name: "مخدة", unit: "قطعة", quantity: 1 }],
+    remainingTotal: 0,
+  }).includes("المستلم: عبدالله"));
+  check("رسالة التسليم الكامل تؤكد الاكتمال", deliverySms({
+    lines: [{ name: "مخدة", unit: "قطعة", quantity: 1 }],
+  }).includes("اكتمل تسليم جميع القطع"));
+  check("تنسيق الكميات الكسرية", formatQty(2.5) === "2.5" && formatQty(3) === "3");
+} catch (err) {
+  check("نصوص رسائل الاستلام والتسليم", false, String(err.message));
+}
+
 console.log(`\n=== النتيجة: ${pass} ناجح / ${fail} فاشل ===`);
 process.exit(fail ? 1 : 0);

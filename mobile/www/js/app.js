@@ -18,7 +18,10 @@ import { shiftWarnings, employeeCycle, todayIso, nowIso, formatDate } from "./sh
 import {
   smsAvailable, hasSmsPermission, requestSmsPermission, onSmsPermission,
   flushSmsOutbox, smsTemplate, simOptions, smsSubscriptions,
+  sendLocalSms, pendingLocalSmsCount,
 } from "./sms.js";
+
+import { receiptSms, deliverySms } from "./sms-text.js";
 
 import {
   downloadTable, downloadCsv, downloadSectionsXls, printReportSections, tableToText, shareText, toCsv,
@@ -1039,6 +1042,7 @@ VIEWS.messages = () => {
     </div>
     <div class="card">
       <h3 class="card-title">الرسائل المعلّقة${list ? ` (${list.length})` : ""}</h3>
+      <p class="small">رسائل الجهاز بانتظار إذن الإرسال: <strong>${pendingLocalSmsCount()}</strong></p>
       <button class="btn btn-ghost btn-sm" id="sms-refresh">تحديث القائمة</button>
       ${list === null
         ? '<p class="small muted">جارٍ التحميل…</p>'
@@ -2332,6 +2336,103 @@ function bindOrdersPage() {
   }
 }
 
+/* ---------- رسائل الاستلام والتسليم من شريحة الجهاز ---------- */
+
+function employeePhoneFor(order) {
+  const employee = (state.snapshot?.employees || []).find((e) => String(e.id) === String(order.employee_id));
+  return (employee && employee.phone) || "";
+}
+
+function serviceNameFor(key, line) {
+  const service = serviceItems().find((item) => String(item.id) === String(key));
+  return {
+    name: (line && line.item_name) || (service && service.name) || "صنف",
+    unit: (line && line.unit) || (service && service.unit) || "",
+  };
+}
+
+async function sendOrderSms({ phone, message, simSlot, successText, queuedText }) {
+  try {
+    if (!phone) {
+      toast("لا يوجد رقم جوال للمستلم — لم تُرسل الرسالة النصية.", "warn");
+      return;
+    }
+    const result = await sendLocalSms({ phone, message, simSlot });
+    if (result.sent) toast(successText, "ok");
+    else if (result.queued) toast(queuedText, "warn");
+    else if (result.error) toast("تعذر إرسال الرسالة: " + result.error, "err");
+  } catch (err) {
+    toast("تعذر إرسال الرسالة: " + err.message, "warn");
+  }
+}
+
+function notifyReceiptSms(order, employee) {
+  try {
+    const phone = (employee && employee.phone) || employeePhoneFor(order);
+    const lines = Object.entries(order.items || {})
+      .map(([key, line]) => ({
+        ...serviceNameFor(key, line),
+        quantity: Number(line && line.quantity) || 0,
+      }))
+      .filter((line) => line.quantity > 0);
+    const message = receiptSms({
+      employeeName: order.employee_name || "",
+      companyName: settings().company_name || "مغسلة الشركة",
+      reference: order.reference || "",
+      lines,
+    });
+    sendOrderSms({
+      phone,
+      message,
+      simSlot: order.sms_sim_slot || 1,
+      successText: "أُرسلت رسالة استلام القطع إلى الموظف.",
+      queuedText: "حُفظت رسالة الاستلام وستُرسل عند منح إذن الرسائل.",
+    });
+  } catch (err) {
+    toast("تعذر إرسال رسالة الاستلام: " + err.message, "warn");
+  }
+}
+
+function notifyDeliverySms({ order, pieces, receiverKind, receiverName, receiverPhone }) {
+  try {
+    const employee = (state.snapshot?.employees || []).find((e) => String(e.id) === String(order.employee_id));
+    const phone = receiverKind === "other" ? receiverPhone : ((employee && employee.phone) || "");
+    const fresh = getOrderByUuid(order.client_uuid) || order;
+    const lines = pieces
+      .map((piece) => {
+        const entry = Object.entries(fresh.items || {}).find(([, line]) => (
+          (piece.id != null && line.id != null && String(line.id) === String(piece.id))
+          || (piece.service_item_id != null && String(line.service_item_id) === String(piece.service_item_id))
+        ));
+        const line = entry ? entry[1] : {};
+        return { ...serviceNameFor(entry ? entry[0] : "", line), quantity: Number(piece.quantity) || 0 };
+      })
+      .filter((line) => line.quantity > 0);
+    const remainingTotal = Object.values(fresh.items || {}).reduce(
+      (sum, line) => sum + Math.max(Number(line.quantity || 0) - Number(line.received_quantity || 0), 0),
+      0
+    );
+    const message = deliverySms({
+      employeeName: fresh.employee_name || "",
+      companyName: settings().company_name || "مغسلة الشركة",
+      reference: fresh.reference || "",
+      receiverName,
+      sameReceiver: receiverKind !== "other",
+      lines,
+      remainingTotal,
+    });
+    sendOrderSms({
+      phone,
+      message,
+      simSlot: Number(fresh.sms_sim_slot) || 1,
+      successText: "أُرسلت رسالة تسليم القطع إلى المستلم.",
+      queuedText: "حُفظت رسالة التسليم وستُرسل عند منح إذن الرسائل.",
+    });
+  } catch (err) {
+    toast("تعذر إرسال رسالة التسليم: " + err.message, "warn");
+  }
+}
+
 /* ---------- إنشاء الطلب (حفظ) ---------- */
 
 async function saveOrder() {
@@ -2367,6 +2468,8 @@ async function saveOrder() {
   saveLocalOrder(order);
   enqueueOrder(order);
   toast("تم حفظ الطلب — انتقل إلى مرحلة التسليم.", "ok");
+  // رسالة الاستلام تُرسل من شريحة الجهاز فوراً، بلا حاجة لإنترنت أو مزامنة.
+  notifyReceiptSms(order, draft.employee);
 
   if (isOnline()) {
     const res = await syncOrders();
@@ -2804,13 +2907,18 @@ async function showDeliverModal(order) {
     <label class="field hidden" id="deliver-other-wrap"><span>اسم المستلم الآخر</span>
       <input type="text" id="deliver-receiver-name" placeholder="اكتب اسم المستلم">
     </label>
+    <label class="field hidden" id="deliver-other-phone-wrap"><span>رقم جوال المستلم (للرسالة النصية)</span>
+      <input type="tel" id="deliver-receiver-phone" dir="ltr" inputmode="tel" placeholder="مثال: 77xxxxxxx">
+    </label>
     <div class="modal-actions">
       <button class="btn btn-primary" id="deliver-save">تأكيد التسليم</button>
       <button class="btn btn-ghost" data-modal-close>إلغاء</button>
     </div>`);
   const kindSelect = $("#deliver-receiver-kind");
   kindSelect.addEventListener("change", () => {
-    $("#deliver-other-wrap").classList.toggle("hidden", kindSelect.value !== "other");
+    const isOther = kindSelect.value === "other";
+    $("#deliver-other-wrap").classList.toggle("hidden", !isOther);
+    $("#deliver-other-phone-wrap").classList.toggle("hidden", !isOther);
   });
   $("#modal-box [data-modal-close]").addEventListener("click", closeModal);
   $("#deliver-save").addEventListener("click", async () => {
@@ -2853,6 +2961,11 @@ async function showDeliverModal(order) {
       toast("تعذر تسجيل التسليم على هذا الطلب.", "warn");
       return;
     }
+    // رسالة التسليم من شريحة الجهاز مباشرة (كاملة أو جزئية) قبل أي مزامنة.
+    const receiverPhone = receiverKind === "other"
+      ? ($("#deliver-receiver-phone").value || "").trim()
+      : "";
+    notifyDeliverySms({ order: current, pieces, receiverKind, receiverName, receiverPhone });
     const res = await syncActions();
     actionFeedback(res, "تم تسجيل التسليم.", "تم حفظ التسليم وسيُرسل عند عودة الاتصال.");
     closeModal();

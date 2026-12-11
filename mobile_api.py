@@ -269,6 +269,7 @@ MOBILE_OTA_FILES = (
     "js/export.js",
     "js/shift.js",
     "js/sms.js",
+    "js/sms-text.js",
     "css/app.css",
 )
 _MOBILE_OTA_CACHE: dict[str, Any] | None = None

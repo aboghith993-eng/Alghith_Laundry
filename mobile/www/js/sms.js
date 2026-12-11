@@ -130,6 +130,77 @@ export function smsTemplate() {
   return settings().sms_template || DEFAULT_TEMPLATE;
 }
 
+/* ---------- رسائل الاستلام/التسليم: إرسال مباشر من الجهاز دون إنترنت ---------- */
+
+const KEY_LOCAL_SMS = "ln_pending_sms";
+
+function loadLocalQueue() {
+  try {
+    const list = JSON.parse(localStorage.getItem(KEY_LOCAL_SMS) || "[]");
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalQueue(list) {
+  try {
+    localStorage.setItem(KEY_LOCAL_SMS, JSON.stringify(list.slice(-300)));
+  } catch {
+    /* التخزين ممتلئ */
+  }
+}
+
+export function pendingLocalSmsCount() {
+  return loadLocalQueue().length;
+}
+
+function subscriptionForSlot(slot) {
+  const subscriptions = smsSubscriptions();
+  const wanted = Number(slot) || 1;
+  const sim = subscriptions.find((entry) => Number(entry.simSlotIndex) + 1 === wanted);
+  return sim || subscriptions[0] || null;
+}
+
+/** يرسل رسالة محلية الآن إن أمكن، وإلا يحفظها في طابور الجهاز لتُرسل لاحقاً. */
+export async function sendLocalSms({ phone, message, simSlot = 1 }) {
+  if (!phone || !message) return { sent: false, queued: false, error: "رقم أو نص ناقص" };
+  if (!smsAvailable() || !hasSmsPermission()) {
+    const queue = loadLocalQueue();
+    queue.push({
+      phone: String(phone),
+      message: String(message),
+      sim_slot: Number(simSlot) || 1,
+      created_at: new Date().toISOString(),
+    });
+    saveLocalQueue(queue);
+    return { sent: false, queued: true, error: "" };
+  }
+  const sim = subscriptionForSlot(simSlot);
+  const error = await sendSms({ phone, message, subscriptionId: sim ? sim.subscriptionId : undefined });
+  return { sent: error == null, queued: false, error: error || "" };
+}
+
+/** إرسال الرسائل المحفوظة على الجهاز بعد منح الإذن أو عند العودة للتطبيق. */
+export async function flushLocalSmsQueue() {
+  const queue = loadLocalQueue();
+  if (!queue.length || !smsAvailable() || !hasSmsPermission()) return 0;
+  const remaining = [];
+  let sent = 0;
+  for (const entry of queue) {
+    const sim = subscriptionForSlot(entry.sim_slot);
+    const error = await sendSms({
+      phone: entry.phone,
+      message: entry.message,
+      subscriptionId: sim ? sim.subscriptionId : undefined,
+    });
+    if (error == null) sent += 1;
+    else remaining.push(entry);
+  }
+  saveLocalQueue(remaining);
+  return sent;
+}
+
 /** يجلب كل الرسائل المعلّقة ويرسلها دفعة واحدة، ثم يبلّغ الخادم بنتيجة كل رسالة. */
 export async function flushSmsOutbox({ requestPermission = false } = {}) {
   if (flushing || !smsAvailable() || (typeof navigator !== "undefined" && navigator.onLine === false)) {
@@ -142,6 +213,8 @@ export async function flushSmsOutbox({ requestPermission = false } = {}) {
       // طلب الإذن غير متزامن؛ الإرسال يتم في الدورة التالية بعد منح الإذن.
       return { sent: 0, failed: 0, waitingPermission: true };
     }
+    // أولاً الرسائل المحفوظة على الجهاز (استلام/تسليم) ثم رسائل اعتماد الخادم.
+    const localSent = await flushLocalSmsQueue();
     const res = await apiRequest("/api/sms/outbox");
     if (!res.ok || !res.data || !Array.isArray(res.data.messages)) return { sent: 0, failed: 0 };
     const subscriptions = smsSubscriptions();
@@ -170,7 +243,7 @@ export async function flushSmsOutbox({ requestPermission = false } = {}) {
       if (error) failed += 1;
       else sent += 1;
     }
-    return { sent, failed };
+    return { sent: sent + localSent, failed };
   } catch {
     return { sent: 0, failed: 0 };
   } finally {

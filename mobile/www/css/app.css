@@ -45,6 +45,33 @@ body { overscroll-behavior-y: none; }
 .grow { flex: 1; }
 .center { text-align: center; }
 
+/* ---------- غطاء الإقلاع ---------- */
+
+.boot-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: linear-gradient(160deg, var(--brand) 0%, var(--brand-2) 55%, #2a6f63 100%);
+  color: #fff;
+  font-size: .9rem;
+}
+.boot-splash p { margin: 0; }
+.boot-logo { width: 76px; height: 76px; border-radius: 20px; box-shadow: 0 10px 30px rgba(0, 0, 0, .25); }
+.boot-spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, .3);
+  border-top-color: #fff;
+  animation: boot-spin .8s linear infinite;
+}
+@keyframes boot-spin { to { transform: rotate(360deg); } }
+
 /* ---------- الدخول ---------- */
 
 .screen { min-height: 100vh; min-height: 100dvh; }
@@ -87,6 +114,19 @@ body { overscroll-behavior-y: none; }
   .login-card .field > span { margin-bottom: 3px; font-size: .78rem; }
   .login-card input { min-height: 42px; padding: 9px 11px; }
   .login-card .btn { min-height: 42px; }
+}
+
+/* لوحة المفاتيح مفتوحة على شاشة قصيرة: أصغر ما يمكن ليبقى زر الدخول ظاهراً. */
+@media (max-height: 560px) {
+  .login-wrap { padding-top: 8px; padding-bottom: 8px; }
+  .login-logo { display: none; }
+  .login-card { padding: 12px 14px; }
+  .login-card h1 { font-size: 1rem; }
+  .login-card > p.muted { display: none; }
+  .login-card .field { margin-bottom: 6px; }
+  .login-card input { min-height: 38px; padding: 7px 10px; }
+  .login-card .btn { min-height: 38px; padding: 7px 12px; }
+  .login-card .divider { margin: 4px 0; }
 }
 
 .field { display: block; margin-bottom: 14px; }
