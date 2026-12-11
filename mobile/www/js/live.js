@@ -7,7 +7,7 @@
       في الـ APK، ويحتفظ بآخر إصدار سليم في النسخة السابقة.
    ملفات index.html وlive.js نفسه لا تُحدَّث عن بُعد — كل الواجهة تُبنى من JS. */
 
-const BUNDLED_VERSION = "bundle-1.2.7"; // يُحدَّث مع كل إصدار APK جديد
+const BUNDLED_VERSION = "bundle-1.2.8"; // يُحدَّث مع كل إصدار APK جديد
 const DEFAULT_SERVER = "https://alghith-laundry.onrender.com";
 const KEY_LIVE = "ln_live_bundle"; // {version, entry, files:{path:code}}
 const KEY_CHECKED_AT = "ln_live_checked_at";

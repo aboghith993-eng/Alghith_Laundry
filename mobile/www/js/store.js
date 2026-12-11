@@ -672,13 +672,27 @@ export async function syncOrders() {
   state.lastError = "";
   let pushed = 0;
   let failed = 0;
+  // لا يُرفع الطلب بين الاستلام والتسليم: ينتظر حتى تسليم الموظف (كامل أو جزئي)
+  // ثم تُرسل الرسالة النصية من الجهاز وتأتي المزامنة بعده. حد 24 ساعة أمان
+  // حتى لا يبقى طلب منسي محلياً إلى الأبد.
+  const readyToSync = (entry) => {
+    const local = getOrderByUuid(entry.client_uuid);
+    if (!local) return true;
+    if (local.fulfillment_status === "delivered") return true;
+    const stamp = Date.parse(entry.queued_at || entry.created_at || "");
+    return Number.isFinite(stamp) && Date.now() - stamp > 24 * 3600 * 1000;
+  };
   try {
+    if (!state.queue.some(readyToSync)) {
+      return { pushed: 0, failed: 0, deferred: state.queue.length };
+    }
     // تفريغ الطابور دفعةً بعد دفعة داخل نفس النداء بدل انتظار المؤقّت (حتى 250 طلباً).
     for (let round = 0; round < 10; round++) {
-      if (!state.queue.length) break;
+      const batchEntries = state.queue.filter(readyToSync);
+      if (!batchEntries.length) break;
       // حجم الدفعة: الخادم يعالج الدفعة الواحدة باستعلامات مجمّعة ثابتة العدد،
       // فدفعة أكبر = مزامنة أسرع بدون مخاطرة بمهلة الخادم.
-      const batch = state.queue.slice(0, 25).map((o) => ({
+      const batch = batchEntries.slice(0, 25).map((o) => ({
         client_uuid: o.client_uuid,
         employee_id: o.employee_id || null,
         employee_code: o.employee_code,
@@ -722,9 +736,10 @@ export async function syncOrders() {
   } finally {
     state.syncing = false;
   }
-  // ما زال هناك طلبات معلقة (شبكة بطيئة أو خادم غير مستقر): نعيد المحاولة قريباً تلقائياً.
-  if (state.queue.length) scheduleFastRetry(5000);
-  return { pushed, failed, error: state.lastError };
+  // ما زال هناك طلبات جاهزة للمزامنة (شبكة بطيئة أو خادم غير مستقر): نعيد المحاولة قريباً.
+  // الطلبات التي لم تُسلَّم بعد لا تُجدول — تُرفع بعد التسليم.
+  if (state.queue.some(readyToSync)) scheduleFastRetry(5000);
+  return { pushed, failed, error: state.lastError, deferred: state.queue.filter((o) => !readyToSync(o)).length };
 }
 
 export async function syncEverything(options = {}) {
@@ -1311,8 +1326,8 @@ export async function syncActions() {
     // إجراءات تسليم مسجّلة دون اتصال على طلبات لم يُرسلها الجهاز بعد:
     // نمرّر (push) هذه الطلبات أولاً حتى نحصل على معرّفها من الخادم، ثم ننفّذ التسليم.
     const unresolvedDeliveries = state.actions.some((a) => a.type === "deliver" && !a.order_id && a.client_uuid);
-    if (unresolvedDeliveries && isOnline() && state.queue.length) {
-      await syncOrders();
+    if (unresolvedDeliveries && isOnline()) {
+      if (state.queue.length) await syncOrders();
       for (const action of state.actions) {
         if (action.type !== "deliver" || action.order_id) continue;
         const local = findOrderForAction(action);

@@ -18,6 +18,7 @@ import android.telephony.SmsManager;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.util.Base64;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
@@ -139,13 +140,15 @@ public class MainActivity extends BridgeActivity {
                 synchronized (request) {
                     if (request.done) return;
                     request.remaining -= 1;
-                    if (getResultCode() != RESULT_OK) request.failed = true;
+                    int resultCode = getResultCode();
+                    Log.i("LaundrySms", "part result=" + resultCode + " remaining=" + request.remaining + " req=" + request.requestId);
+                    if (resultCode != RESULT_OK) request.failed = true;
                     if (request.remaining <= 0) {
                         request.done = true;
                         dispatchSmsResult(
                             request.requestId,
                             request.failed
-                                ? "رفضت الشبكة إرسال الرسالة — تحقق من الشريحة المختارة ورصيدها."
+                                ? "رفضت الشبكة إرسال الرسالة (رمز " + resultCode + ") — تحقق من الشريحة المختارة ورصيدها."
                                 : null
                         );
                     }
@@ -180,6 +183,7 @@ public class MainActivity extends BridgeActivity {
                             ? SmsManager.getSmsManagerForSubscriptionId(subscriptionId)
                             : SmsManager.getDefault();
                     ArrayList<String> parts = manager.divideMessage(message);
+                    Log.i("LaundrySms", "sending to=" + phone + " parts=" + parts.size() + " sub=" + subscriptionId);
                     ArrayList<PendingIntent> sentIntents = new ArrayList<>();
                     SmsRequest request = new SmsRequest();
                     request.requestId = requestId;

@@ -114,9 +114,15 @@ storeMod.saveLocalOrder(order);
 const queued = storeMod.enqueueOrder(order);
 check("أُضيف الطلب للطابور", queued === 1 && storeMod.pendingCount() === 1, String(queued));
 
-const sync1 = await storeMod.syncOrders();
-check("أُرسل الطلب للخادم", sync1.pushed === 1 && sync1.failed === 0, JSON.stringify(sync1));
-check("أُفرغ الطابور", storeMod.pendingCount() === 0);
+// لا يُرفع الطلب بين الاستلام والتسليم: ينتظر تسليم الموظف ثم تُزامن.
+const sync0 = await storeMod.syncOrders();
+check("لا يُرسل الطلب قبل تسليم الموظف", sync0.pushed === 0 && sync0.deferred === 1, JSON.stringify(sync0));
+const localOrder = storeMod.getOrderByUuid(clientUuid);
+storeMod.queueAction("deliver", localOrder, {});
+// نفس مسار التطبيق: التسليم يُزامن، فيُدفع الطلب أولاً ثم يُسجَّل التسليم.
+const delivered = await storeMod.syncActions();
+check("سُجّل التسليم على الخادم بعد دفع الطلب", delivered.applied === 1, JSON.stringify(delivered));
+check("أُفرغ الطابور بعد التسليم", storeMod.pendingCount() === 0);
 const synced = storeMod.getOrderByUuid(clientUuid);
 check("الطلب يحمل مرجع الخادم", !!synced?.reference, JSON.stringify(synced?.reference));
 

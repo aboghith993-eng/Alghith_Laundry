@@ -18,7 +18,7 @@ import { shiftWarnings, employeeCycle, todayIso, nowIso, formatDate } from "./sh
 import {
   smsAvailable, hasSmsPermission, requestSmsPermission, onSmsPermission,
   flushSmsOutbox, smsTemplate, simOptions, smsSubscriptions,
-  sendLocalSms, pendingLocalSmsCount,
+  sendLocalSms, pendingLocalSmsCount, sendSms,
 } from "./sms.js";
 
 import { receiptSms, deliverySms } from "./sms-text.js";
@@ -1032,7 +1032,12 @@ VIEWS.messages = () => {
         <p class="small">إذن الإرسال: <strong>${granted ? "ممنوح" : "غير ممنوح"}</strong></p>
         ${sims.length ? `<p class="small muted">الشرائح المكتشفة: ${sims.map((sim) => `${esc(sim.displayName || sim.carrierName || "")} (${esc(String(Number(sim.simSlotIndex) + 1))})${sim.number ? " · " + esc(sim.number) : ""}`).join(" · ")}</p>` : ""}
         ${granted ? "" : '<button class="btn btn-ghost btn-block" id="cfg-sms-perm">منح إذن إرسال الرسائل</button>'}
-        <button class="btn btn-primary btn-block" id="cfg-sms-send">إرسال الرسائل المعلّقة الآن</button>`
+        <button class="btn btn-primary btn-block" id="cfg-sms-send">إرسال الرسائل المعلّقة الآن</button>
+        <div class="row" style="gap:8px;margin-top:8px">
+          <input type="tel" id="sms-test-phone" dir="ltr" inputmode="tel" placeholder="رقم جوال للاختبار" style="flex:1">
+          <button class="btn btn-ghost btn-sm" id="cfg-sms-test">إرسال تجريبي</button>
+        </div>
+        <p class="small muted" id="sms-test-result"></p>`
       : `<div class="alert alert-info">الإرسال من شريحة الجوال متاح في تطبيق Android المحدَّث فقط. هنا يمكنك متابعة الرسائل المعلّقة${admin ? " وتعديل نصها" : ""}.</div>`}
       ${admin ? `<label class="field"><span>نص رسالة التأكيد</span>
         <textarea id="cfg-sms-template" rows="3">${esc(smsTemplate())}</textarea>
@@ -1763,6 +1768,32 @@ function bindSmsActions() {
       if (!requestSmsPermission()) toast("طلب الإذن غير متاح في هذه النسخة.", "err");
     });
   }
+  const smsTestBtn = $("#cfg-sms-test");
+  if (smsTestBtn) {
+    smsTestBtn.addEventListener("click", async () => {
+      const phone = ($("#sms-test-phone").value || "").trim();
+      const output = $("#sms-test-result");
+      if (!phone) {
+        if (output) output.textContent = "اكتب رقم جوال للاختبار.";
+        return;
+      }
+      smsTestBtn.disabled = true;
+      if (output) output.textContent = "جارٍ الإرسال…";
+      const subscriptions = smsSubscriptions();
+      const sim = subscriptions[0] || null;
+      const error = await sendSms({
+        phone,
+        message: `رسالة اختبار من تطبيق المغسلة ${new Date().toLocaleTimeString("ar")}`,
+        subscriptionId: sim ? sim.subscriptionId : undefined,
+      });
+      smsTestBtn.disabled = false;
+      if (output) {
+        output.textContent = error
+          ? `فشل الإرسال: ${error}`
+          : "قبلت الشبكة الرسالة — تحقق من وصولها إلى الرقم.";
+      }
+    });
+  }
   const smsSendBtn = $("#cfg-sms-send");
   if (smsSendBtn) {
     smsSendBtn.addEventListener("click", async () => {
@@ -2438,7 +2469,11 @@ function notifyDeliverySms({ order, pieces, receiverKind, receiverName, receiver
 
 /* ---------- إنشاء الطلب (حفظ) ---------- */
 
+/* حارس ضد الضغط المتكرر على زر الحفظ — كان ينشئ أكثر من طلب واحد. */
+let savingOrder = false;
+
 async function saveOrder() {
+  if (savingOrder) return;
   if (!draft.employee) {
     toast("اختر موظفاً أولاً.", "err");
     return;
@@ -2452,6 +2487,10 @@ async function saveOrder() {
     toast("للسجل العام اكتب اسم الزائر الفعلي.", "err");
     return;
   }
+  savingOrder = true;
+  const saveBtn = $("#order-save");
+  if (saveBtn) saveBtn.disabled = true;
+  try {
   const clientUuid = uuid();
   const items = {};
   for (const [itemId, line] of lines) items[itemId] = line;
@@ -2474,18 +2513,18 @@ async function saveOrder() {
   // رسالة الاستلام تُرسل من شريحة الجهاز فوراً، بلا حاجة لإنترنت أو مزامنة.
   notifyReceiptSms(order, draft.employee);
 
-  if (isOnline()) {
-    const res = await syncOrders();
-    if (res.pushed) toast(`تم إرسال ${res.pushed} طلب إلى الخادم.`, "ok");
-  }
   draft = { employee: null, items: {}, person_name: "", notes: "", service_date: todayIso(), sim_slot: 1 };
   // عرض الطلب الجديد دائماً: مسح الفلاتر ثم الانتقال وفتح التفاصيل (مرحلة التسليم).
   ordersFilter = { delivery: "all", status: "all", q: "", from: "", to: "" };
   ordersPage = 1;
   // الطلب ينتهي مرحلة الإنشاء ويدخل مرحلة التسليم/الاستلام: تُعرض قائمة الطلبات مع فتح الطلب الجديد
-  // مباشرةً (يعمل دون اتصال — التسليم يُحفظ محلياً ويتزامن لاحقاً).
+  // مباشرةً. لا تُزامن الطلبات غير المسلَّمة — المزامنة تأتي بعد التسليم والرسالة النصية.
   setPage("orders");
   showOrderDetail(clientUuid);
+  } finally {
+    savingOrder = false;
+    if (saveBtn) saveBtn.disabled = false;
+  }
 }
 
 /* ---------- تصدير تفاصيل طلب واحد (PDF منسق / مشاركة واتساب) ---------- */
