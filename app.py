@@ -953,19 +953,30 @@ def bootstrap_database(attempts: int = 5) -> None:
     for attempt in range(attempts):
         try:
             init_db()
-            # استعادة الدخول: متغير اختياني يعيد تعيين كلمة مرور المدير عند كل إقلاع،
-            # ويعمل في الوضعين المحلي (SQLite) والمنشور (Supabase).
+            # استعادة الدخول لحساب المدير: لا تُطبَّق عند كل إقلاع (كانت تمحو آخر
+            # كلمة مرور مع كل نشر)، بل فقط إذا كان الحساب معطّلاً أو مفقوداً، أو
+            # عند طلب صريح بضبط ADMIN_RECOVERY_FORCE=1 لإعادة التعيين مرة واحدة.
             recovery = os.environ.get("ADMIN_RECOVERY_PASSWORD", "").strip()
+            force_recovery = os.environ.get("ADMIN_RECOVERY_FORCE", "").strip().lower() in ("1", "true", "yes")
             if len(recovery) >= 12:
                 rec_user = os.environ.get("INITIAL_ADMIN_USERNAME", "admin").strip() or "admin"
-                conn = PostgresConnection(DATABASE_URL) if DATABASE_URL else sqlite3.connect(DB_PATH, timeout=20)
+                if DATABASE_URL:
+                    conn = PostgresConnection(DATABASE_URL)
+                else:
+                    conn = sqlite3.connect(DB_PATH, timeout=20)
+                    conn.row_factory = sqlite3.Row
                 try:
-                    conn.execute(
-                        "UPDATE users SET password_hash=?, active=1 "
-                        "WHERE username=? AND role IN ('admin','super_admin')",
-                        (generate_password_hash(recovery), rec_user),
-                    )
-                    conn.commit()
+                    row = conn.execute(
+                        "SELECT id, active FROM users WHERE username=? AND role IN ('admin','super_admin')",
+                        (rec_user,),
+                    ).fetchone()
+                    if row is None or not row["active"] or force_recovery:
+                        conn.execute(
+                            "UPDATE users SET password_hash=?, active=1 "
+                            "WHERE username=? AND role IN ('admin','super_admin')",
+                            (generate_password_hash(recovery), rec_user),
+                        )
+                        conn.commit()
                 finally:
                     conn.close()
             return

@@ -20,5 +20,8 @@ services:
         sync: false
       - key: ADMIN_RECOVERY_PASSWORD
         sync: false
+      # لا تُطبَّق كلمة مرور الاستعادة إلا عند تعطّل حساب المدير أو عند ضبط هذا المتغير بـ 1.
+      - key: ADMIN_RECOVERY_FORCE
+        value: "0"
       - key: BACKUP_TOKEN
         sync: false
