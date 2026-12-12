@@ -67,6 +67,7 @@ export default function NotifyPage() {
   const [threshold, setThreshold] = useState(OVERDUE_WORK_DAYS);
   const [q, setQ] = useState("");
   const [onlyWithPhone, setOnlyWithPhone] = useState(false);
+  const [serviceFilter, setServiceFilter] = useState<string[]>([]);
   const [template, setTemplate] = useState(DEFAULT_NOTICE_TEMPLATE);
   const [templateDirty, setTemplateDirty] = useState(false);
   const [simSlot, setSimSlot] = useState(1);
@@ -113,6 +114,7 @@ export default function NotifyPage() {
     const term = q.trim().toLowerCase();
     return overdue.filter((row) => {
       if (onlyWithPhone && !row.phone) return false;
+      if (serviceFilter.length && !serviceFilter.includes((row.employee.service_type || "").trim())) return false;
       if (!term) return true;
       return (
         row.employee.name.toLowerCase().includes(term) ||
@@ -120,7 +122,19 @@ export default function NotifyPage() {
         (row.employee.housing_location || "").toLowerCase().includes(term)
       );
     });
-  }, [overdue, q, onlyWithPhone]);
+  }, [overdue, q, onlyWithPhone, serviceFilter]);
+
+  const noticeServiceTypes = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          (snapshot?.employees || [])
+            .map((employee) => (employee.service_type || "").trim())
+            .filter(Boolean),
+        ),
+      ).sort(),
+    [snapshot],
+  );
 
   const paged = useMemo(() => paginate(rows, page, size), [rows, page, size]);
   const withPhone = rows.filter((row) => row.phone).length;
@@ -266,6 +280,31 @@ export default function NotifyPage() {
               <input type="checkbox" checked={onlyWithPhone} onChange={(event) => setOnlyWithPhone(event.target.checked)} />
               <span>أصحاب أرقام الهاتف فقط</span>
             </label>
+          </Field>
+          <Field label="نوع الخدمة (متعدد)">
+            <div className="chip-row">
+              {noticeServiceTypes.map((type) => (
+                <button
+                  key={type}
+                  type="button"
+                  className={serviceFilter.includes(type) ? "chip-filter active" : "chip-filter"}
+                  onClick={() =>
+                    setServiceFilter((current) =>
+                      current.includes(type)
+                        ? current.filter((value) => value !== type)
+                        : [...current, type],
+                    )
+                  }
+                >
+                  {type}
+                </button>
+              ))}
+              {serviceFilter.length > 0 && (
+                <button type="button" className="chip-filter clear" onClick={() => setServiceFilter([])}>
+                  مسح
+                </button>
+              )}
+            </div>
           </Field>
           <div className="span-2 row" style={{ gap: 6 }}>
             {[30, 45, 60, 90].map((days) => (

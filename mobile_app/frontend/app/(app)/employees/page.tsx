@@ -21,7 +21,7 @@ import {
   TextInput,
 } from "@/components/ui";
 import { useApp } from "@/lib/store";
-import { updateEmployeePhone } from "@/lib/offlineStore";
+import { updateEmployeeFields } from "@/lib/offlineStore";
 import { canManageEmployees } from "@/lib/permissions";
 import { TablePager } from "@/components/TablePager";
 import { DEFAULT_PAGE_SIZE, paginate } from "@/lib/pagination";
@@ -35,6 +35,8 @@ export default function EmployeesPage() {
   const [onlyMissing, setOnlyMissing] = useState(false);
   const [editing, setEditing] = useState<Employee | null>(null);
   const [phone, setPhone] = useState("");
+  const [serviceType, setServiceType] = useState("");
+  const [housing, setHousing] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [page, setPage] = useState(1);
@@ -84,6 +86,8 @@ export default function EmployeesPage() {
   function openEdit(employee: Employee) {
     setEditing(employee);
     setPhone(employee.phone || "");
+    setServiceType(employee.service_type || "");
+    setHousing(employee.housing_location || "");
     setError("");
   }
 
@@ -91,7 +95,11 @@ export default function EmployeesPage() {
     if (!editing) return;
     setBusy(true);
     setError("");
-    const result = await updateEmployeePhone(Number(editing.id), phone);
+    const result = await updateEmployeeFields(Number(editing.id), {
+      phone,
+      service_type: serviceType,
+      housing_location: housing,
+    });
     setBusy(false);
     if (!result.ok) {
       setError(result.error || "تعذر حفظ رقم الهاتف.");
@@ -217,6 +225,22 @@ export default function EmployeesPage() {
               autoFocus
             />
           </Field>
+          <div className="filter-grid">
+            <Field label="نوع الخدمة" hint="سكن / نقل-سكن / نقل ...">
+              <TextInput
+                value={serviceType}
+                onChange={(event) => setServiceType(event.target.value)}
+                placeholder="سكن"
+              />
+            </Field>
+            <Field label="موقع السكن">
+              <TextInput
+                value={housing}
+                onChange={(event) => setHousing(event.target.value)}
+                placeholder="مبنى / غرفة"
+              />
+            </Field>
+          </div>
           {error && <div className="alert alert-error">{error}</div>}
           <div className="alert alert-info">
             <Phone size={15} />

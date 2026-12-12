@@ -58,6 +58,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   } = useApp();
 
   const [mounted, setMounted] = useState(false);
+  const [otaVersion, setOtaVersion] = useState("");
   const [notifOpen, setNotifOpen] = useState(false);
   const [nowClock, setNowClock] = useState<Date | null>(null);
   const [search, setSearch] = useState("");
@@ -65,7 +66,21 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const admin = canViewSettings(session);
   const creator = canCreateOrder(session);
 
-  useEffect(() => setMounted(true), []);
+  useEffect(() => {
+    setMounted(true);
+    // إصدار حزمة OTA الحالية يظهر في الهيدر ليتأكد المستخدم من وصول التحديث.
+    void (async () => {
+      try {
+        const { Capacitor } = await import("@capacitor/core");
+        if (!Capacitor.isNativePlatform()) return;
+        const { CapacitorUpdater } = await import("@capgo/capacitor-updater");
+        const current = await CapacitorUpdater.current();
+        setOtaVersion(current?.bundle?.version || "");
+      } catch {
+        /* المحدّث غير متاح */
+      }
+    })();
+  }, []);
 
   // ساعة الهيدر بتوقيت اليمن — تتحدّث كل ١٠ ثوانٍ فقط حفاظًا على خفة الواجهة،
   // وتُعرض بعد التحميل لتفادي اختلاف وقت البناء/العميل (Hydration).
@@ -215,7 +230,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               )}
             </span>
             <span className="brand-sub">
-              <span className="brand-version">{WEB_VERSION_LABEL}</span>
+              <span className="brand-version">
+                {WEB_VERSION_LABEL}
+                {otaVersion ? ` · ${otaVersion}` : ""}
+              </span>
               {companyName && (
                 <span className="brand-company-inline" title={companyName}>
                   <Building2 size={12} />

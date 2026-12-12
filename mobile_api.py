@@ -1793,7 +1793,9 @@ def api_employee_update(employee_id: int) -> Any:
         return _json_error("رقم الموظف والاسم مطلوبان.", 400)
     try:
         db.execute(
-            "UPDATE employees SET employee_code=?,name=?,company=?,department=?,phone=?,person_type=?,notes=? WHERE id=? AND company_id=?",
+            "UPDATE employees SET employee_code=?,name=?,company=?,department=?,phone=?,person_type=?,notes=?,"
+            "service_type=COALESCE(?,service_type),housing_location=COALESCE(?,housing_location) "
+            "WHERE id=? AND company_id=?",
             (
                 code,
                 name,
@@ -1802,6 +1804,8 @@ def api_employee_update(employee_id: int) -> Any:
                 str(payload.get("phone", "")).strip(),
                 person_type,
                 str(payload.get("notes", "")).strip(),
+                None if payload.get("service_type") is None else str(payload.get("service_type", "")).strip(),
+                None if payload.get("housing_location") is None else str(payload.get("housing_location", "")).strip(),
                 employee_id,
                 company_id,
             ),

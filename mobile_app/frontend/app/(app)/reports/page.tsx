@@ -404,7 +404,7 @@ function ResidentsReport({ employees, orders }: { employees: Employee[]; orders:
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState("all");
   const [includeInactive, setIncludeInactive] = useState(false);
-  const [serviceType, setServiceType] = useState("all");
+  const [serviceType, setServiceType] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState<number>(DEFAULT_PAGE_SIZE);
 
@@ -424,9 +424,9 @@ function ResidentsReport({ employees, orders }: { employees: Employee[]; orders:
     return report.rows.filter((row) => {
       if (filter === "sent" && row.orders === 0) return false;
       if (filter === "zero" && row.orders > 0) return false;
-      if (serviceType !== "all") {
+      if (serviceType.length) {
         const employee = employees.find((item) => item.employee_code === row.employee_code);
-        if ((employee?.service_type || "") !== serviceType) return false;
+        if (!serviceType.includes((employee?.service_type || "").trim())) return false;
       }
       if (!term) return true;
       return (
@@ -579,15 +579,30 @@ function ResidentsReport({ employees, orders }: { employees: Employee[]; orders:
         </div>
         {serviceTypes.length > 0 && (
           <div className="filter-grid" style={{ marginTop: 10 }}>
-            <Field label="نوع الخدمة">
-              <Select
-                value={serviceType}
-                onChange={(event) => setServiceType(event.target.value)}
-                options={[
-                  { value: "all", label: "كل الأنواع" },
-                  ...serviceTypes.map((type) => ({ value: type, label: type })),
-                ]}
-              />
+            <Field label="نوع الخدمة (متعدد)">
+              <div className="chip-row">
+                {serviceTypes.map((type) => (
+                  <button
+                    key={type}
+                    type="button"
+                    className={serviceType.includes(type) ? "chip-filter active" : "chip-filter"}
+                    onClick={() =>
+                      setServiceType((current) =>
+                        current.includes(type)
+                          ? current.filter((value) => value !== type)
+                          : [...current, type],
+                      )
+                    }
+                  >
+                    {type}
+                  </button>
+                ))}
+                {serviceType.length > 0 && (
+                  <button type="button" className="chip-filter clear" onClick={() => setServiceType([])}>
+                    مسح
+                  </button>
+                )}
+              </div>
             </Field>
           </div>
         )}

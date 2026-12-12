@@ -1933,3 +1933,37 @@ export async function changePassword(
   });
   return res.ok ? { ok: true } : { ok: false, error: res.error || "تعذر تغيير كلمة المرور." };
 }
+
+/** تحديث بيانات الموظف القابلة للتعديل (الهاتف/نوع الخدمة/موقع السكن) وحفظها في الخادم. */
+export async function updateEmployeeFields(
+  employeeId: number,
+  patch: { phone?: string; service_type?: string; housing_location?: string },
+): Promise<{ ok: boolean; error?: string }> {
+  const employee = employees().find((item) => Number(item.id) === Number(employeeId));
+  if (!employee) return { ok: false, error: "الموظف غير موجود في البيانات المحلية." };
+  const phone = (patch.phone ?? employee.phone ?? "").trim();
+  if (patch.phone !== undefined && phone && !/^[+0-9][0-9+\- ]{5,19}$/.test(phone)) {
+    return { ok: false, error: "رقم الهاتف غير صالح." };
+  }
+  const res = await apiRequest(`/api/employees/${employeeId}`, {
+    method: "POST",
+    body: {
+      employee_code: employee.employee_code,
+      name: employee.name,
+      company: employee.company || "",
+      department: employee.department || "",
+      phone,
+      person_type: employee.person_type || "company",
+      notes: employee.notes || "",
+      service_type: patch.service_type ?? employee.service_type ?? "",
+      housing_location: patch.housing_location ?? employee.housing_location ?? "",
+    },
+  });
+  if (!res.ok) return { ok: false, error: res.error || "تعذر حفظ بيانات الموظف." };
+  employee.phone = phone;
+  if (patch.service_type !== undefined) employee.service_type = patch.service_type;
+  if (patch.housing_location !== undefined) employee.housing_location = patch.housing_location;
+  if (state.snapshot) save(KEY_SNAPSHOT, state.snapshot);
+  notify();
+  return { ok: true };
+}
