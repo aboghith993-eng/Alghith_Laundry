@@ -400,15 +400,28 @@ DEFAULT_COMPANY_CODE = (os.environ.get("DEFAULT_COMPANY_CODE") or "SUGAR").strip
 DEFAULT_COMPANY_NAME = (os.environ.get("DEFAULT_COMPANY_NAME") or "الشركة اليمنية لتكرير السكر").strip()
 
 #: قالب رسالة تأكيد جاهزية الطلب يُرسل للموظف بعد الاعتماد من شريحة الجوال.
+#: يجب أن يبقى مختصراً ويحمل رقم الطلب والتاريخ واسم الموظف.
 SMS_TEMPLATE_DEFAULT = (
-    "عزيزي {employee}، تم اعتماد طلب الغسيل رقم {reference} بتاريخ {date} "
-    "وهو مكتمل وجاهز لاستلامك. شكراً لتعاونكم."
+    "{employee}، طلب المغسلة رقم {reference} بتاريخ {date} جاهز للاستلام. شكراً لتعاونكم."
+)
+
+#: قالب إشعار الساكن الذي تجاوز مدة التسليم بأيام دوام فعلية.
+SMS_OVERDUE_TEMPLATE_DEFAULT = (
+    "{employee}، تجاوزت {days} يوم دوام فعلي دون تسليم أغراض النوم الخاصة بك إلى المغسلة. "
+    "نرجو تسليمها في أقرب وقت. — {company}"
+)
+
+#: قالب رسالة تسليم القطع — تُرسل من جهاز المتعهد فور التسليم دون إنترنت.
+SMS_DELIVERY_TEMPLATE_DEFAULT = (
+    "{employee}، تم تسليم قطع طلب المغسلة رقم {reference} بتاريخ {date}. شكراً لتعاونكم."
 )
 
 SETTING_DEFAULTS = [
     ("currency", "ريال يمني"),
     ("company_name", "مغسلة الشركة"),
     ("sms_template", SMS_TEMPLATE_DEFAULT),
+    ("sms_template_delivery", SMS_DELIVERY_TEMPLATE_DEFAULT),
+    ("sms_template_overdue", SMS_OVERDUE_TEMPLATE_DEFAULT),
 ]
 
 

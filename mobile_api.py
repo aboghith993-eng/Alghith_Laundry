@@ -222,8 +222,32 @@ def api_company_required(view: Callable[..., Any]) -> Callable[..., Any]:
     @wraps(view)
     @api_login_required
     def wrapped(*args: Any, **kwargs: Any) -> Any:
-        if g.api_user["role"] == "super_admin":
-            return _json_error("حساب المدير العام لا يدير بيانات التشغيل؛ اختر حساب شركة.", 403)
+        user = g.api_user
+        # المدير العام غير مرتبط بشركة في قاعدة البيانات، لكن واجهات الجوال تحتاج نطاقًا.
+        # نمنحه شركة محددة (X-Company-Id أو company_id، وإلا أول شركة نشطة) بدل رفضه.
+        if user["role"] == "super_admin":
+            from app import get_db
+
+            db = get_db()
+            requested = request.headers.get("X-Company-Id") or request.args.get("company_id")
+            company = None
+            try:
+                if requested:
+                    company = db.execute(
+                        "SELECT id, code, name, active FROM companies WHERE id=?",
+                        (int(requested),),
+                    ).fetchone()
+            except (TypeError, ValueError):
+                company = None
+            if not company:
+                company = db.execute(
+                    "SELECT id, code, name, active FROM companies WHERE active=1 ORDER BY id LIMIT 1"
+                ).fetchone()
+            if not company:
+                return _json_error("لا توجد شركة نشطة في النظام.", 400)
+            g.api_user = dict(user)
+            g.api_user["company_id"] = int(company["id"])
+            g.api_company = company
         return view(*args, **kwargs)
 
     return wrapped
@@ -671,6 +695,46 @@ def api_mobile_snapshot_full() -> Any:
             "meta": {"source": "mobile-offline-full-v5-receipts"},
         }
     )
+
+
+@bp.route("/api/mobile/snapshot/version")
+@api_company_required
+def api_mobile_snapshot_version() -> Any:
+    """بصمة خفيفة لبيانات الموظفين والخدمات والإعدادات.
+
+    التطبيق يحتفظ بنسخة محلية كاملة، ويسأل عن هذه البصمة فقط أثناء المزامنة:
+    إذا لم تتغير لا يُعاد تنزيل النسخة الكاملة، ويقتصر التحديث على الطلبات،
+    ويُعاد التنزيل فقط عند تعديل بيانات موظف أو خدمة أو الإعدادات.
+    """
+    from app import get_db
+    import hashlib
+
+    db = get_db()
+    company_id = int(g.api_user["company_id"])
+    digest = hashlib.sha256()
+    for row in db.execute(
+        """
+        SELECT id, employee_code, name, company, department, phone, person_type, active, notes,
+               service_type, shift_system, shift_description, work_days, rest_days,
+               cycle_start, cycle_anchor, cycle_day, status_label, departure_time,
+               housing_location, job_title, gender, transport_class
+        FROM employees WHERE company_id=? ORDER BY id
+        """,
+        (company_id,),
+    ).fetchall():
+        digest.update("|".join("" if value is None else str(value) for value in row).encode("utf-8"))
+        digest.update(b"\n")
+    for row in db.execute(
+        "SELECT id, code, name, unit, rate, active FROM service_items WHERE company_id=? ORDER BY id",
+        (company_id,),
+    ).fetchall():
+        digest.update("|".join("" if value is None else str(value) for value in row).encode("utf-8"))
+        digest.update(b"\n")
+    for key, value in sorted(_settings_map().items()):
+        digest.update(f"{key}={value}\n".encode("utf-8"))
+    if g.get("api_company"):
+        digest.update(str(_company_public(g.api_company)).encode("utf-8"))
+    return jsonify({"ok": True, "version": digest.hexdigest()[:16]})
 
 
 # ---------------------------------------------------------------------------
@@ -2204,6 +2268,8 @@ def api_settings_update() -> Any:
     currency = str(payload.get("currency", "")).strip()
     company_name = str(payload.get("company_name", "")).strip()
     sms_template = str(payload.get("sms_template", "")).strip()
+    sms_template_delivery = str(payload.get("sms_template_delivery", "")).strip()
+    sms_template_overdue = str(payload.get("sms_template_overdue", "")).strip()
     if not currency or not company_name:
         return _json_error("اسم النظام والعملة مطلوبان.", 400)
     company_id = int(g.api_user["company_id"])
@@ -2212,6 +2278,10 @@ def api_settings_update() -> Any:
     # الإصدارات القديمة من التطبيق لا ترسل القالب؛ اترك قيمته المحفوظة كما هي.
     if sms_template:
         pairs.append(("sms_template", sms_template))
+    if sms_template_delivery:
+        pairs.append(("sms_template_delivery", sms_template_delivery))
+    if sms_template_overdue:
+        pairs.append(("sms_template_overdue", sms_template_overdue))
     for key, value in pairs:
         db.execute(
             "INSERT INTO settings(company_id,key,value) VALUES(?,?,?) "
@@ -2607,3 +2677,91 @@ def api_report_export() -> Any:
 def register(app: Any) -> None:
     app.register_blueprint(bp)
 
+
+
+# ---------------------------------------------------------------------------
+# تحديث الواجهة OTA (بدون إعادة تثبيت APK)
+# ---------------------------------------------------------------------------
+# يحزم مجلد dist الخاص بواجهة Next.js كملف ZIP ويخدمه لبروتوكول Capgo.
+# المجلد يُقرأ من APP_BUNDLE_DIR أو mobile_app/frontend/dist.
+_APP_BUNDLE_CACHE: dict[str, Any] = {}
+
+
+def _app_bundle_dir() -> str:
+    configured = os.environ.get("APP_BUNDLE_DIR", "").strip()
+    if configured:
+        return configured
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "mobile_app", "frontend", "dist")
+
+
+def _build_app_bundle() -> dict[str, Any]:
+    """يبني حزمة ZIP من dist مع إصدار مشتق من محتواها وبصمة sha256."""
+    import hashlib
+    import io
+    import zipfile
+
+    root = _app_bundle_dir()
+    index = os.path.join(root, "index.html")
+    if not os.path.isfile(index):
+        return {"ok": False, "error": "حزمة الواجهة غير موجودة على الخادم."}
+    digest = hashlib.sha256()
+    files: list[tuple[str, bytes]] = []
+    for base, _dirs, names in os.walk(root):
+        for name in sorted(names):
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            with open(path, "rb") as handle:
+                data = handle.read()
+            digest.update(rel.encode("utf-8"))
+            digest.update(b"\x00")
+            digest.update(data)
+            files.append((rel, data))
+    version = "ota-" + digest.hexdigest()[:12]
+    cached = _APP_BUNDLE_CACHE.get(version)
+    if cached:
+        return cached
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for rel, data in files:
+            archive.writestr(rel, data)
+    payload = buffer.getvalue()
+    result = {
+        "ok": True,
+        "version": version,
+        "zip": payload,
+        "checksum": hashlib.sha256(payload).hexdigest(),
+    }
+    _APP_BUNDLE_CACHE.clear()
+    _APP_BUNDLE_CACHE[version] = result
+    return result
+
+
+@bp.route("/api/app/updates", methods=["GET"])
+def api_app_updates() -> Any:
+    """نقطة فحص التحديث التي يستدعيها CapacitorUpdater داخل التطبيق."""
+    bundle = _build_app_bundle()
+    if not bundle.get("ok"):
+        return jsonify({"error": bundle.get("error") or "لا يوجد تحديث."})
+    version = bundle["version"]
+    return jsonify(
+        {
+            "version": version,
+            "url": request.url_root.rstrip("/") + f"/api/app/bundle/{version}.zip",
+            "checksum": bundle["checksum"],
+        }
+    )
+
+
+@bp.route("/api/app/bundle/<version>.zip", methods=["GET"])
+def api_app_bundle(version: str) -> Any:
+    """تنزيل حزمة الواجهة (ZIP) التي وُلدت من dist."""
+    bundle = _build_app_bundle()
+    if not bundle.get("ok") or bundle.get("version") != version:
+        return _json_error("الحزمة غير موجودة.", 404)
+    from flask import Response
+
+    return Response(
+        bundle["zip"],
+        mimetype="application/zip",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )

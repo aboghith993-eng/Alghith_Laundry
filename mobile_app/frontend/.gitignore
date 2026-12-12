@@ -1,0 +1,9 @@
+﻿# مخرجات البناء
+node_modules/
+.next-dev/
+dist/
+tsconfig.tsbuildinfo
+
+# مفاتيح OTA الخاصة — لا تُرفع إلى Git أبدًا
+ota/ota-private.pem
+ota/ota-private.key
