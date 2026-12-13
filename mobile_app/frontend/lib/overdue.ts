@@ -86,6 +86,8 @@ export function findOverdueResidents(
 
   for (const employee of employees) {
     if (employee.active === false) continue;
+    // إشعار الساكنين يخص من نوع خدمته سكن (سكن أو نقل-سكن) وليس كل الموظفين.
+    if (!(employee.service_type || "").includes("سكن")) continue;
     const code = (employee.employee_code || "").trim();
     if (!code) continue;
 

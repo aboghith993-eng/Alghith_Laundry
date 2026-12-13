@@ -1141,6 +1141,18 @@ function buildCreatePayload(order: LocalOrder): CreatePayload {
   };
 }
 
+/** رقم طلب محلي بنفس صيغة الخادم LND-YYMM-000123 اعتمادًا على آخر رقم مخزون. */
+export function nextLocalReference(): string {
+  const suffix = (value?: string | null): number => {
+    const match = /(\d{6})\s*$/.exec(String(value || ""));
+    return match ? Number(match[1]) : 0;
+  };
+  const max = state.orders.reduce((top, order) => Math.max(top, suffix(order.reference)), 0);
+  const now = new Date();
+  const stamp = `${String(now.getFullYear()).slice(2)}${String(now.getMonth() + 1).padStart(2, "0")}`;
+  return `LND-${stamp}-${String(max + 1).padStart(6, "0")}`;
+}
+
 export function createOrder(input: OrderInput): { ok: boolean; order?: LocalOrder; error?: string } {
   if (!input.employee) return { ok: false, error: "اختر موظفاً أولاً." };
   const items = localItems(input.items);
@@ -1153,7 +1165,8 @@ export function createOrder(input: OrderInput): { ok: boolean; order?: LocalOrde
   const order: LocalOrder = {
     client_uuid: uuid(),
     server_id: null,
-    reference: null,
+    // يُمنح الرقم محليًا من آخر رقم مخزون ليظهر في الطلب والرسالة فورًا دون مزامنة.
+    reference: nextLocalReference(),
     employee_id: Number(input.employee.id) || null,
     employee_code: input.employee.employee_code,
     employee_name: input.employee.name,
