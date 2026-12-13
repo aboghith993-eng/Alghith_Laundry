@@ -40,6 +40,8 @@ import {
   currency,
   deleteOrder,
   deliverOrder,
+  fetchOrderDetail,
+  getOrder,
 } from "@/lib/offlineStore";
 import { dateTimeLabel, money } from "@/lib/format";
 import { todayIso } from "@/lib/shift";
@@ -108,14 +110,18 @@ function OrderDetail() {
   const canCancel = canReview && order.status === "pending";
   const currentOrder = order;
 
-  function openDeliver() {
+  async function openDeliver() {
+    // بعض الطلبات المحفوظة محلياً لا تحمل معرّفات بنود الخادم بعد، فلا تظهر في نافذة
+    // التسليم. نجلب التفاصيل الآن (عند الاتصال) قبل فتح النافذة.
+    let current = lines;
+    if (online && currentOrder.server_id && lines.some((line) => !line.item_id)) {
+      await fetchOrderDetail(Number(currentOrder.server_id));
+      const fresh = getOrder(currentOrder.client_uuid);
+      if (fresh) current = Object.values(fresh.items || {});
+    }
     const initial: Record<number, number> = {};
-    for (const line of lines) {
-      if (line.item_id) {
-        const remaining = Math.max(Number(line.quantity) - Number(line.received_quantity || 0), 0);
-        initial[Number(line.item_id)] = 0;
-        if (remaining <= 0) continue;
-      }
+    for (const line of current) {
+      if (line.item_id) initial[Number(line.item_id)] = 0;
     }
     setDeliverQty(initial);
     setReceiverKind("same_employee");
@@ -530,7 +536,16 @@ function OrderDetail() {
             </Button>
           </div>
           {lines.map((line, index) => {
-            if (!line.item_id) return null;
+            if (!line.item_id) {
+              return (
+                <div key={`missing-${index}`} className="deliver-line">
+                  <div>
+                    <div className="line-name">{line.item_name}</div>
+                    <div className="remain">بانتظار المزامنة — لن يظهر للتسليم حتى يرتبط بالخادم</div>
+                  </div>
+                </div>
+              );
+            }
             const remaining = Math.max(
               Number(line.quantity) - Number(line.received_quantity || 0),
               0,
