@@ -31,6 +31,7 @@ import {
   createOrder,
   currency,
   findEmployees,
+  flush,
   getOrder,
   updateEmployeePhone,
   updateOrder,
@@ -213,10 +214,17 @@ function NewOrderForm() {
       }
       // رسالة الطلب تُرسل مباشرة من جهاز المتعهد إلى جوال الموظف (تعمل دون إنترنت).
       if (!editing) {
+        // رقم الطلب يُمنح من الخادم عند المزامنة: نحاول جلبه قبل إرسال الرسالة،
+        // وإلا نستخدم رقمًا مؤقتًا بدل أن يظهر الحقل فارغًا في نص الرسالة.
+        let reference = result.order.reference || "";
+        if (!reference && online) {
+          await flush();
+          reference = getOrder(result.order.client_uuid)?.reference || "";
+        }
         const noticeError = await sendOrderNotice("created", {
           employeeName: employee.name,
           phone: (employeePhone.trim() || employee.phone || "").trim(),
-          reference: result.order.reference || "",
+          reference: reference || `مؤقت ${result.order.client_uuid.slice(0, 6)}`,
           date: serviceDate,
           items: selectedLines.map((row) => `${row.service.name} ${row.quantity}`).join("\n"),
         });
