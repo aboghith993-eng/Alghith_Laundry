@@ -114,8 +114,10 @@ function OrderDetail() {
     // بعض الطلبات المحفوظة محلياً لا تحمل معرّفات بنود الخادم بعد، فلا تظهر في نافذة
     // التسليم. نجلب التفاصيل الآن (عند الاتصال) قبل فتح النافذة.
     let current = lines;
-    if (online && currentOrder.server_id && lines.some((line) => !line.item_id)) {
-      await fetchOrderDetail(Number(currentOrder.server_id));
+    if (lines.some((line) => !line.item_id) && online) {
+      // الطلب غير مرتبط بالخادم أو ببنوده: نزامنه أولاً ثم نجلب تفاصيله.
+      if (currentOrder.server_id) await fetchOrderDetail(Number(currentOrder.server_id));
+      else await syncNow();
       const fresh = getOrder(currentOrder.client_uuid);
       if (fresh) current = Object.values(fresh.items || {});
     }
