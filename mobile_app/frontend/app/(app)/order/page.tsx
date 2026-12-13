@@ -123,7 +123,7 @@ function OrderDetail() {
     }
     const initial: Record<number, number> = {};
     for (const line of current) {
-      if (line.item_id) initial[Number(line.item_id)] = 0;
+      if (line.item_id) initial[Number(line.item_id || line.service_item_id)] = 0;
     }
     setDeliverQty(initial);
     setReceiverKind("same_employee");
@@ -135,8 +135,8 @@ function OrderDetail() {
   function deliverAll() {
     const next: Record<number, number> = {};
     for (const line of lines) {
-      if (!line.item_id) continue;
-      next[Number(line.item_id)] = Math.max(
+      if (!line.item_id && !line.service_item_id) continue;
+      next[Number(line.item_id || line.service_item_id)] = Math.max(
         Number(line.quantity) - Number(line.received_quantity || 0),
         0,
       );
@@ -538,16 +538,7 @@ function OrderDetail() {
             </Button>
           </div>
           {lines.map((line, index) => {
-            if (!line.item_id) {
-              return (
-                <div key={`missing-${index}`} className="deliver-line">
-                  <div>
-                    <div className="line-name">{line.item_name}</div>
-                    <div className="remain">بانتظار المزامنة — لن يظهر للتسليم حتى يرتبط بالخادم</div>
-                  </div>
-                </div>
-              );
-            }
+            if (!line.item_id && !line.service_item_id) return null;
             const remaining = Math.max(
               Number(line.quantity) - Number(line.received_quantity || 0),
               0,
@@ -568,8 +559,8 @@ function OrderDetail() {
                     disabled={remaining <= 0}
                     onClick={() =>
                       setDeliverQty((current) => {
-                        const value = Number(current[Number(line.item_id)] || 0);
-                        return { ...current, [Number(line.item_id)]: Math.max(0, value - 1) };
+                        const value = Number(current[Number(line.item_id || line.service_item_id)] || 0);
+                        return { ...current, [Number(line.item_id || line.service_item_id)]: Math.max(0, value - 1) };
                       })
                     }
                   >
@@ -580,13 +571,13 @@ function OrderDetail() {
                     min={0}
                     max={remaining}
                     step="any"
-                    value={deliverQty[Number(line.item_id)] ?? ""}
+                    value={deliverQty[Number(line.item_id || line.service_item_id)] ?? ""}
                     disabled={remaining <= 0}
                     onChange={(event) => {
                       const parsed = Number(event.target.value);
                       setDeliverQty((current) => ({
                         ...current,
-                        [Number(line.item_id)]: Number.isFinite(parsed)
+                        [Number(line.item_id || line.service_item_id)]: Number.isFinite(parsed)
                           ? Math.max(0, Math.min(parsed, remaining))
                           : 0,
                       }));
@@ -601,8 +592,8 @@ function OrderDetail() {
                     disabled={remaining <= 0}
                     onClick={() =>
                       setDeliverQty((current) => {
-                        const value = Number(current[Number(line.item_id)] || 0);
-                        return { ...current, [Number(line.item_id)]: Math.min(remaining, value + 1) };
+                        const value = Number(current[Number(line.item_id || line.service_item_id)] || 0);
+                        return { ...current, [Number(line.item_id || line.service_item_id)]: Math.min(remaining, value + 1) };
                       })
                     }
                   >

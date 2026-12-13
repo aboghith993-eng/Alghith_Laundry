@@ -1342,9 +1342,6 @@ export async function deliverOrder(
 ): Promise<{ ok: boolean; error?: string }> {
   let order = getOrder(uuidValue);
   if (!order) return { ok: false, error: "الطلب غير موجود." };
-  if (!order.server_id) {
-    return { ok: false, error: "يجب مزامنة الطلب أولاً قبل تسجيل التسليم." };
-  }
   if (order.status === "rejected") {
     return { ok: false, error: "لا يمكن تسجيل استلام لطلب ملغى." };
   }
@@ -1352,34 +1349,35 @@ export async function deliverOrder(
     return { ok: false, error: "اكتب اسم مستلم الأصناف الآخر." };
   }
 
-  // إن كانت معرّفات بنود الخادم غير محمّلة بعد، نجلب الطلب مرة واحدة.
+  // إن كانت معرّفات بنود الخادم غير محمّلة بعد، نجلب الطلب مرة واحدة عند الاتصال.
   const needsItems = Object.values(order.items).some((line) => !line.item_id);
-  if (needsItems && isOnlineSession()) {
+  if (needsItems && order.server_id && isOnlineSession()) {
     await fetchOrderDetail(Number(order.server_id));
     order = getOrder(uuidValue) || order;
   }
-  if (Object.values(order.items).some((line) => !line.item_id)) {
-    return {
-      ok: false,
-      error: "لم تُحمّل تفاصيل بنود الطلب من الخادم بعد. اتصل بالإنترنت وحدّث الطلب ثم أعد المحاولة.",
-    };
-  }
 
   const lineById = new Map<number, OrderLine>();
+  const lineByService = new Map<number, OrderLine>();
   for (const line of Object.values(order.items)) {
     if (line.item_id) lineById.set(Number(line.item_id), line);
+    if (line.service_item_id) lineByService.set(Number(line.service_item_id), line);
   }
   const cleanPieces: DeliveryPiece[] = [];
   for (const piece of pieces) {
     const qty = num(piece.quantity);
     if (qty <= 0) continue;
-    const line = lineById.get(Number(piece.id));
+    const line = lineById.get(Number(piece.id)) || lineByService.get(Number(piece.id));
     if (!line) continue;
     const remaining = Math.max(num(line.quantity) - num(line.received_quantity), 0);
     const take = Math.min(qty, remaining);
     if (take <= 0) continue;
     line.received_quantity = num(line.received_quantity) + take;
-    cleanPieces.push({ id: Number(piece.id), quantity: take });
+    // بند غير مربوط بالخادم: نحفظ معرّف الخدمة ليُربط عند المزامنة.
+    cleanPieces.push(
+      line.item_id
+        ? { id: Number(line.item_id), quantity: take }
+        : { id: Number(line.service_item_id), service_item_id: Number(line.service_item_id), quantity: take },
+    );
   }
   if (!cleanPieces.length) return { ok: false, error: "أدخل كمية مستلمة أكبر من صفر." };
 
@@ -1646,6 +1644,33 @@ async function flushOps(): Promise<{ applied: number; failed: number }> {
       }
 
       if (op.type === "deliver") {
+        // بنود غير مربوطة: نربط معرّف الخدمة بمعرّف بند الخادم بعد المزامنة.
+        let payload = op.payload;
+        const rawPieces = Array.isArray(payload.pieces) ? (payload.pieces as DeliveryPiece[]) : [];
+        if (rawPieces.some((piece) => piece.service_item_id)) {
+          await fetchOrderDetail(orderId);
+          const fresh = getOrder(op.client_uuid) || order;
+          const byService = new Map<number, number>();
+          for (const line of Object.values(fresh?.items || {})) {
+            if (line.service_item_id && line.item_id) {
+              byService.set(Number(line.service_item_id), Number(line.item_id));
+            }
+          }
+          const mapped: DeliveryPiece[] = rawPieces
+            .map((piece) => ({
+              id: piece.service_item_id ? byService.get(Number(piece.service_item_id)) || 0 : Number(piece.id),
+              quantity: Number(piece.quantity),
+            }))
+            .filter((piece) => piece.id > 0 && piece.quantity > 0);
+          if (!mapped.length) {
+            op.attempts = (op.attempts || 0) + 1;
+            op.last_error = "بانتظار ربط بنود الطلب بالخادم.";
+            keep.push(op);
+            failed += 1;
+            continue;
+          }
+          payload = { ...payload, pieces: mapped };
+        }
         const res = await apiRequest<{
           ok: boolean;
           items?: Array<{ id: number; quantity: number; received_quantity: number }>;
@@ -1653,7 +1678,7 @@ async function flushOps(): Promise<{ applied: number; failed: number }> {
           remaining?: number;
           message?: string;
           error?: string;
-        }>(`/api/orders/${orderId}/deliver`, { method: "POST", body: op.payload });
+        }>(`/api/orders/${orderId}/deliver`, { method: "POST", body: payload });
         if (res.ok) {
           if (order && Array.isArray(res.data?.items)) {
             const byId = new Map<number, OrderLine>();

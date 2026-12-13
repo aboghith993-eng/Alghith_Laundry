@@ -170,7 +170,7 @@ export type UpdatePayload = {
   items: Array<{ service_item_id: number; quantity: number }>;
 };
 
-export type DeliveryPiece = { id: number; quantity: number };
+export type DeliveryPiece = { id: number; quantity: number; service_item_id?: number };
 
 export type OperationType = "update" | "delete" | "deliver" | "confirm";
 
