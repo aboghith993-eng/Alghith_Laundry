@@ -5,6 +5,7 @@ import type {
   CreatePayload,
   DeliveryPiece,
   Employee,
+  EmployeePhoneOp,
   LocalOrder,
   Operation,
   OrderInput,
@@ -37,6 +38,7 @@ const KEY_LOCK = "ln_locked";
 const KEY_LAST_SYNC = "ln_last_sync";
 const KEY_SERVICES = "ln_services";
 const KEY_SERVICE_OPS = "ln_svc_ops";
+const KEY_EMPLOYEE_PHONE_OPS = "ln_emp_phone_ops";
 /** بصمة آخر نسخة محفوظة من بيانات الموظفين/الخدمات/الإعدادات — تُستخدم لتجنب تنزيلها بلا داعٍ. */
 const KEY_SNAPSHOT_VERSION = "ln_snap_ver";
 
@@ -53,6 +55,7 @@ export type StoreState = {
   ops: Operation[];
   services: ServiceItem[];
   serviceOps: ServiceOp[];
+  employeePhoneOps: EmployeePhoneOp[];
   config: AppConfig;
   online: boolean;
   syncing: boolean;
@@ -70,6 +73,7 @@ export const state: StoreState = {
   ops: [],
   services: [],
   serviceOps: [],
+  employeePhoneOps: [],
   config: { server_url: "" },
   online: typeof navigator !== "undefined" ? navigator.onLine : true,
   syncing: false,
@@ -146,6 +150,7 @@ export function initStore(): void {
   state.orders = load<LocalOrder[]>(KEY_ORDERS, []).map(normalizeLocalOrder);
   state.ops = load<Operation[]>(KEY_OPS, []);
   state.serviceOps = load<ServiceOp[]>(KEY_SERVICE_OPS, []);
+  state.employeePhoneOps = load<EmployeePhoneOp[]>(KEY_EMPLOYEE_PHONE_OPS, []);
   const cachedServices = load<ServiceItem[] | null>(KEY_SERVICES, null);
   state.services = cachedServices || state.snapshot?.service_items || [];
   state.lastSync = load<string>(KEY_LAST_SYNC, "");
@@ -664,6 +669,38 @@ function persistServiceOps(): void {
   save(KEY_SERVICE_OPS, state.serviceOps);
 }
 
+function persistEmployeePhoneOps(): void {
+  save(KEY_EMPLOYEE_PHONE_OPS, state.employeePhoneOps);
+}
+
+/** تطبيق أرقام الهواتف المحفوظة محلياً (غير المُزامنة) على النسخة القادمة من الخادم. */
+function applyPendingEmployeePhones(employeesList: Employee[]): void {
+  for (const op of state.employeePhoneOps) {
+    const employee = employeesList.find((item) => Number(item.id) === Number(op.employee_id));
+    if (employee) employee.phone = op.phone;
+  }
+}
+
+/** إضافة/تحديث رقم هاتف موظف في طابور المزامنة (سجل واحد لكل موظف). */
+function enqueueEmployeePhoneOp(employeeId: number, phone: string): void {
+  const existing = state.employeePhoneOps.find(
+    (op) => Number(op.employee_id) === Number(employeeId),
+  );
+  if (existing) {
+    existing.phone = phone;
+    existing.attempts = 0;
+    existing.last_error = undefined;
+  } else {
+    state.employeePhoneOps.push({
+      id: uuid(),
+      employee_id: Number(employeeId),
+      phone,
+      created_at: nowIso(),
+    });
+  }
+  persistEmployeePhoneOps();
+}
+
 function mergeServicesFromSnapshot(serverList: ServiceItem[]): void {
   const pending = new Set(
     state.serviceOps.map((op) => Number(op.service_id || 0)).filter((id) => id > 0),
@@ -1003,6 +1040,8 @@ export async function refreshSnapshot(options: { force?: boolean } = {}): Promis
   }
   const res = await apiRequest<Snapshot>("/api/mobile/snapshot");
   if (res.ok && res.data && Array.isArray(res.data.employees)) {
+    // لا نطمس أرقام الهواتف المحفوظة محلياً والتي لم تُزامَن مع الخادم بعد.
+    applyPendingEmployeePhones(res.data.employees);
     state.snapshot = res.data;
     save(KEY_SNAPSHOT, res.data);
     mergeServicesFromSnapshot(res.data.service_items || []);
@@ -1452,7 +1491,7 @@ export function confirmOrder(
    --------------------------------------------------------------------------- */
 
 export function pendingCount(): number {
-  return state.queue.length + state.ops.length;
+  return state.queue.length + state.ops.length + state.employeePhoneOps.length;
 }
 
 export function pendingActionCount(): number {
@@ -1744,17 +1783,78 @@ async function flushOps(): Promise<{ applied: number; failed: number }> {
   return { applied, failed };
 }
 
+/**
+ * مزامنة تحديثات أرقام هواتف الموظفين المحفوظة محلياً عبر نقطة الهاتف المخصصة
+ * (المتاحة للمتعهد أيضاً) — تُنفَّذ قبل مزامنة الطلبات حتى يصل الرقم أولاً.
+ */
+async function flushEmployeePhones(): Promise<{ applied: number; failed: number }> {
+  if (!state.employeePhoneOps.length) return { applied: 0, failed: 0 };
+  let applied = 0;
+  let failed = 0;
+  const batch = [...state.employeePhoneOps];
+  for (const op of batch) {
+    const current = state.employeePhoneOps.find((item) => item.id === op.id);
+    // حُذف السجل أو استُبدل برقم أحدث أثناء الانتظار — نؤجل الإرسال للقيمة الأحدث.
+    if (!current || current.phone !== op.phone) continue;
+    try {
+      const res = await apiRequest<{ ok: boolean; phone?: string; error?: string }>(
+        `/api/employees/${op.employee_id}/phone`,
+        { method: "POST", body: { phone: op.phone } },
+      );
+      const latest = state.employeePhoneOps.find((item) => item.id === op.id);
+      if (res.ok) {
+        if (latest && latest.phone === op.phone) {
+          state.employeePhoneOps = state.employeePhoneOps.filter((item) => item.id !== op.id);
+        }
+        const employee = employees().find((item) => Number(item.id) === Number(op.employee_id));
+        const stillPending = state.employeePhoneOps.some(
+          (item) => Number(item.employee_id) === Number(op.employee_id),
+        );
+        if (employee && !stillPending) {
+          employee.phone = res.data?.phone || op.phone;
+          if (state.snapshot) save(KEY_SNAPSHOT, state.snapshot);
+        }
+        applied += 1;
+      } else {
+        const data = res.data && typeof res.data === "object" ? res.data : null;
+        const message =
+          (data && typeof data.error === "string" && data.error) ||
+          res.error ||
+          (res.status === 403
+            ? "ليس لديك صلاحية لتعديل رقم الهاتف."
+            : `تعذر حفظ رقم الهاتف (${res.status}).`);
+        const target = latest || op;
+        target.attempts = (target.attempts || 0) + 1;
+        target.last_error = message;
+        state.lastError = message;
+        failed += 1;
+      }
+    } catch (err) {
+      const latest = state.employeePhoneOps.find((item) => item.id === op.id) || op;
+      latest.attempts = (latest.attempts || 0) + 1;
+      latest.last_error = err instanceof Error ? err.message : "خطأ غير متوقع.";
+      state.lastError = latest.last_error;
+      failed += 1;
+    }
+  }
+  persistEmployeePhoneOps();
+  notify();
+  return { applied, failed };
+}
+
 /** مزامنة شاملة: إنشاء الطلبات ← تنفيذ الإجراءات ← تحديث السجلات والنسخة المحلية. */
 export async function syncEverything(): Promise<{
   snapshot: { ok: boolean; error?: string };
   orders: { pushed: number; failed: number };
   actions: { applied: number; failed: number };
+  phones: { applied: number; failed: number };
   history: { ok: boolean; count?: number; error?: string };
 }> {
   const empty = {
     snapshot: { ok: false, error: "لا يوجد اتصال بالإنترنت." },
     orders: { pushed: 0, failed: 0 },
     actions: { applied: 0, failed: 0 },
+    phones: { applied: 0, failed: 0 },
     history: { ok: false, error: "لا يوجد اتصال بالإنترنت." },
   };
   if (!isOnlineSession()) {
@@ -1773,6 +1873,7 @@ export async function syncEverything(): Promise<{
   let result: Awaited<ReturnType<typeof syncEverything>>;
   try {
     await syncServices();
+    const phones = await flushEmployeePhones();
     const creates = await flushCreates();
     const actions = await flushOps();
     const history = await fetchServerOrders({ limit: 500 });
@@ -1781,6 +1882,7 @@ export async function syncEverything(): Promise<{
       snapshot,
       orders: creates,
       actions,
+      phones,
       history,
     };
     if (!snapshot.ok && snapshot.error) state.lastError = snapshot.error;
@@ -1801,6 +1903,7 @@ export async function flush(): Promise<void> {
     state.syncing = true;
     notify();
     await syncServices();
+    await flushEmployeePhones();
     const creates = await flushCreates();
     await flushOps();
     // تحديث السجلات بعد الإنشاء لتحميل معرّفات البنود اللازمة للتسليم الجزئي.
@@ -1825,36 +1928,26 @@ export function userRole(): UserRole {
 }
 
 /**
- * حفظ رقم هاتف الموظف مباشرة في قاعدة البيانات ثم تحديث النسخة المحلية.
- * يُستخدم من تبويب الموظفين وعند إدخال الرقم أثناء إنشاء الطلب إذا كان ناقصاً.
+ * حفظ رقم هاتف الموظف محلياً أولاً ثم إضافته لطابور المزامنة مع الخادم.
+ * يعمل دون إنترنت ومن حساب متعهد المغسلة (عبر نقطة /api/employees/<id>/phone).
+ * يُستخدم عند إدخال الرقم أثناء إنشاء الطلب إذا كان ناقصاً.
  */
 export async function updateEmployeePhone(
   employeeId: number,
   phone: string,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; queued?: boolean; error?: string }> {
   const employee = employees().find((item) => Number(item.id) === Number(employeeId));
   if (!employee) return { ok: false, error: "الموظف غير موجود في البيانات المحلية." };
   const clean = (phone || "").trim();
   if (!/^[+0-9][0-9+\- ]{5,19}$/.test(clean)) {
     return { ok: false, error: "رقم الهاتف غير صالح." };
   }
-  const res = await apiRequest(`/api/employees/${employeeId}`, {
-    method: "POST",
-    body: {
-      employee_code: employee.employee_code,
-      name: employee.name,
-      company: employee.company || "",
-      department: employee.department || "",
-      phone: clean,
-      person_type: employee.person_type || "company",
-      notes: employee.notes || "",
-    },
-  });
-  if (!res.ok) return { ok: false, error: res.error || "تعذر حفظ رقم الهاتف." };
+  // الحفظ المحلي فوري حتى لو انقطع الاتصال، ثم يُرسل الرقم تلقائياً عبر طابور المزامنة.
   employee.phone = clean;
   if (state.snapshot) save(KEY_SNAPSHOT, state.snapshot);
+  enqueueEmployeePhoneOp(Number(employeeId), clean);
   notify();
-  return { ok: true };
+  return { ok: true, queued: true };
 }
 
 /** حفظ قوالب رسائل SMS في إعدادات الخادم (مدير النظام). */

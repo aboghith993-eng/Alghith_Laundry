@@ -21,6 +21,7 @@ import {
   TextInput,
 } from "@/components/ui";
 import { useApp } from "@/lib/store";
+import ContactPickButton from "@/components/ContactPickButton";
 import { updateEmployeeFields } from "@/lib/offlineStore";
 import { canManageEmployees } from "@/lib/permissions";
 import { TablePager } from "@/components/TablePager";
@@ -215,15 +216,22 @@ export default function EmployeesPage() {
         }
       >
         <div className="stack" style={{ gap: 10 }}>
-          <Field label="رقم هاتف الموظف" required hint="يُستخدم لإرسال رسائل المغسلة وإشعارات تجاوز المدة.">
-            <TextInput
-              value={phone}
-              onChange={(event) => setPhone(event.target.value)}
-              dir="ltr"
-              inputMode="tel"
-              placeholder="مثال: 967700000000"
-              autoFocus
-            />
+          <Field
+            label="رقم هاتف الموظف"
+            required
+            hint="يُستخدم لإرسال رسائل المغسلة وإشعارات تجاوز المدة — اكتبه أو اختره من جهات الاتصال."
+          >
+            <div className="phone-pick-row">
+              <TextInput
+                value={phone}
+                onChange={(event) => setPhone(event.target.value)}
+                dir="ltr"
+                inputMode="tel"
+                placeholder="مثال: 967700000000"
+                autoFocus
+              />
+              <ContactPickButton onPick={(value) => setPhone(value)} />
+            </div>
           </Field>
           <div className="filter-grid">
             <Field label="نوع الخدمة" hint="سكن / نقل-سكن / نقل ...">

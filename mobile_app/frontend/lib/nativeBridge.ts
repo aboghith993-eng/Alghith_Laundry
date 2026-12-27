@@ -13,6 +13,14 @@ export type SmsSubscription = {
   number?: string;
 };
 
+export type ContactPickResult = {
+  ok: boolean;
+  phone?: string;
+  name?: string;
+  code?: string;
+  error?: string;
+};
+
 type LaundryNative = {
   canPrint?: () => boolean;
   printHtml?: (jobName: string, html: string) => void;
@@ -24,6 +32,9 @@ type LaundryNative = {
   openAppSettings?: () => void;
   listSmsSubscriptions?: () => string;
   sendSms?: (phone: string, message: string, subscriptionId: number, requestId: string) => void;
+  hasContactsPermission?: () => boolean;
+  requestContactsPermission?: () => void;
+  pickContact?: (requestId: string) => void;
 };
 
 function bridge(): LaundryNative | null {
@@ -116,4 +127,40 @@ export function nativeSendSms(
   const native = bridge();
   if (!native || typeof native.sendSms !== "function") throw new Error("إرسال الرسائل متاح داخل تطبيق Android فقط.");
   native.sendSms(phone, message, subscriptionId, requestId);
+}
+
+/* ---------------------------- جهات الاتصال ---------------------------- */
+
+export function nativeContactsAvailable(): boolean {
+  const native = bridge();
+  return !!(native && typeof native.pickContact === "function");
+}
+
+export function nativeHasContactsPermission(): boolean {
+  const native = bridge();
+  if (!native || typeof native.hasContactsPermission !== "function") return false;
+  try {
+    return !!native.hasContactsPermission();
+  } catch {
+    return false;
+  }
+}
+
+export function nativeRequestContactsPermission(): boolean {
+  const native = bridge();
+  if (!native || typeof native.requestContactsPermission !== "function") return false;
+  try {
+    native.requestContactsPermission();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function nativePickContact(requestId: string): void {
+  const native = bridge();
+  if (!native || typeof native.pickContact !== "function") {
+    throw new Error("اختيار جهة الاتصال متاح داخل تطبيق Android فقط.");
+  }
+  native.pickContact(requestId);
 }

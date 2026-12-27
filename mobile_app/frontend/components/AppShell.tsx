@@ -380,7 +380,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 <span className="notif-icon"><CloudUpload size={18} /></span>
                 <div>
                   <strong>{pendingTotal} عملية بانتظار الإرسال</strong>
-                  <small>{pending} طلب · {pendingServices} خدمة — اضغط للمزامنة الآن</small>
+                  <small>{pending} إجراء · {pendingServices} خدمة — اضغط للمزامنة الآن</small>
                 </div>
               </button>
             )}

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
@@ -1815,6 +1816,40 @@ def api_employee_update(employee_id: int) -> Any:
         db.rollback()
         return _json_error("رقم الموظف مستخدم من سجل آخر.", 400)
     return jsonify({"ok": True, "message": "تم تحديث بيانات السجل."})
+
+
+@bp.route("/api/employees/<int:employee_id>/phone", methods=["POST", "PUT"])
+@api_roles_required("admin", "supervisor", "contractor")
+def api_employee_update_phone(employee_id: int) -> Any:
+    """حفظ رقم هاتف الموظف فقط.
+
+    متاح للمتعهد أيضاً لأنه يُدخل الرقم أثناء إنشاء الطلب للموظف الذي لا يملك
+    رقماً، دون أن يمنحه ذلك صلاحية تعديل باقي بيانات الموظف.
+    """
+    from app import get_db
+
+    db = get_db()
+    company_id = int(g.api_user["company_id"])
+    row = db.execute(
+        "SELECT id FROM employees WHERE id=? AND company_id=?", (employee_id, company_id)
+    ).fetchone()
+    if not row:
+        return _json_error("السجل غير موجود.", 404)
+    payload = request.get_json(silent=True) or {}
+    raw_phone = payload.get("phone")
+    phone = str(raw_phone).strip() if raw_phone is not None else ""
+    if not re.fullmatch(r"[+0-9][0-9+\- ]{5,19}", phone):
+        return _json_error("رقم الهاتف غير صالح.", 400)
+    try:
+        db.execute(
+            "UPDATE employees SET phone=? WHERE id=? AND company_id=?",
+            (phone, employee_id, company_id),
+        )
+        db.commit()
+    except (sqlite3.Error, psycopg.Error) as exc:
+        db.rollback()
+        return _json_error(f"تعذر حفظ رقم الهاتف: {exc}", 400)
+    return jsonify({"ok": True, "message": "تم حفظ رقم الهاتف.", "phone": phone})
 
 
 @bp.route("/api/employees/<int:employee_id>", methods=["DELETE"])

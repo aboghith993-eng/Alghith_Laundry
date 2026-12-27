@@ -205,6 +205,16 @@ export type ServiceOp = {
   last_error?: string;
 };
 
+/** تحديث رقم هاتف موظف محفوظ محلياً وبانتظار المزامنة مع الخادم. */
+export type EmployeePhoneOp = {
+  id: string;
+  employee_id: number;
+  phone: string;
+  created_at: string;
+  attempts?: number;
+  last_error?: string;
+};
+
 export type AppConfig = {
   server_url?: string;
 };

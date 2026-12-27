@@ -27,6 +27,7 @@ import {
   TextInput,
 } from "@/components/ui";
 import { useApp } from "@/lib/store";
+import ContactPickButton from "@/components/ContactPickButton";
 import {
   createOrder,
   currency,
@@ -163,17 +164,17 @@ function NewOrderForm() {
       setError("للسجل العام اكتب اسم الزائر أو الضيف الفعلي.");
       return;
     }
-    // خانة الهاتف تظهر فقط عند غياب الرقم في بيانات الموظف، وتُحفظ مرة واحدة في قاعدة البيانات.
+    // خانة الهاتف تظهر فقط عند غياب الرقم في بيانات الموظف.
+    // الحفظ محلي أولاً ثم يُرسل للخادم عبر طابور المزامنة (يعمل دون إنترنت ومن حساب المتعهد).
+    let phoneSaved = false;
     if (!(employee.phone || "").trim() && employeePhone.trim()) {
       const saved = await updateEmployeePhone(Number(employee.id), employeePhone);
       if (!saved.ok) {
-        if (online) {
-          setError(saved.error || "تعذر حفظ رقم الهاتف.");
-          return;
-        }
-      } else {
-        setEmployee({ ...employee, phone: employeePhone.trim() });
+        setError(saved.error || "تعذر حفظ رقم الهاتف.");
+        return;
       }
+      phoneSaved = !!saved.queued;
+      setEmployee({ ...employee, phone: employeePhone.trim() });
     }
 
     const items: Record<string, OrderLine> = {};
@@ -230,14 +231,21 @@ function NewOrderForm() {
         });
         if (noticeError) toast(`حُفظ الطلب، لكن لم تُرسل رسالة SMS: ${noticeError}`, "info");
       }
-      toast(
-        editing
-          ? "تم تعديل الطلب. ستُزامَن التغييرات تلقائياً."
-          : online
-            ? "تم حفظ الطلب — تجري المزامنة."
-            : "تم حفظ الطلب على الجهاز وسيُزامن عند عودة الاتصال.",
-        "success",
-      );
+      let successMessage: string;
+      if (editing) {
+        successMessage = phoneSaved
+          ? "تم تعديل الطلب وحفظ رقم الهاتف — ستُزامَن التغييرات تلقائياً."
+          : "تم تعديل الطلب. ستُزامَن التغييرات تلقائياً.";
+      } else if (online) {
+        successMessage = phoneSaved
+          ? "تم حفظ الطلب ورقم الهاتف — تجري المزامنة."
+          : "تم حفظ الطلب — تجري المزامنة.";
+      } else {
+        successMessage = phoneSaved
+          ? "تم حفظ الطلب ورقم الهاتف على الجهاز وسيُزامنان عند عودة الاتصال."
+          : "تم حفظ الطلب على الجهاز وسيُزامن عند عودة الاتصال.";
+      }
+      toast(successMessage, "success");
       router.replace(`/order?id=${encodeURIComponent(result.order.client_uuid)}`);
     } finally {
       setSaving(false);
@@ -332,15 +340,18 @@ function NewOrderForm() {
             {!(employee.phone || "").trim() && (
               <Field
                 label="رقم هاتف الموظف"
-                hint="يظهر فقط لأن رقمه غير مسجّل — يُحفظ في قاعدة البيانات ولا يظهر مرة أخرى في الطلبات."
+                hint="يظهر فقط لأن رقمه غير مسجّل — اكتبه أو اختره من جهات الاتصال، ويُحفظ في قاعدة البيانات ولا يظهر مرة أخرى في الطلبات."
               >
-                <TextInput
-                  value={employeePhone}
-                  onChange={(event) => setEmployeePhone(event.target.value)}
-                  dir="ltr"
-                  inputMode="tel"
-                  placeholder="مثال: 967700000000"
-                />
+                <div className="phone-pick-row">
+                  <TextInput
+                    value={employeePhone}
+                    onChange={(event) => setEmployeePhone(event.target.value)}
+                    dir="ltr"
+                    inputMode="tel"
+                    placeholder="مثال: 967700000000"
+                  />
+                  <ContactPickButton onPick={(phone) => setEmployeePhone(phone)} />
+                </div>
               </Field>
             )}
 

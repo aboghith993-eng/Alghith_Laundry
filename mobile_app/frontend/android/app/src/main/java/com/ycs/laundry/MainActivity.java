@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -14,6 +15,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.print.PrintAttributes;
 import android.print.PrintManager;
+import android.provider.ContactsContract;
 import android.telephony.SmsManager;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
@@ -53,14 +55,19 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 4) الرسائل النصية: listSmsSubscriptions() لقائمة الشرائح الفعلية،
  *    sendSms(phone, message, subscriptionId, requestId) ويصل الرد الفعلي
  *    من الشبكة عبر window.LaundrySmsCallback(requestId, error).
+ * 5) جهات الاتصال: pickContact(requestId) لاختيار رقم هاتف من دفتر الهاتف بعد
+ *    طلب صلاحية READ_CONTACTS، والنتيجة عبر window.LaundryContactsCallback(requestId, json).
  */
 public class MainActivity extends BridgeActivity {
     private static final int SMS_PERMISSION_REQUEST = 1044;
+    private static final int CONTACTS_PERMISSION_REQUEST = 1045;
+    private static final int CONTACT_PICK_REQUEST = 1046;
     private static final String SMS_SENT_ACTION = "com.ycs.laundry.SMS_SENT";
     private static final Map<Integer, SmsRequest> SMS_REQUESTS = new ConcurrentHashMap<>();
     private static final AtomicInteger SMS_SEQ = new AtomicInteger(1000);
     private WebView appWebView;
     private BroadcastReceiver smsReceiver;
+    private String pendingContactRequestId;
 
     private static class SmsRequest {
         String requestId;
@@ -85,7 +92,78 @@ public class MainActivity extends BridgeActivity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == SMS_PERMISSION_REQUEST) {
             dispatchSmsPermission(hasSmsPermission());
+        } else if (requestCode == CONTACTS_PERMISSION_REQUEST) {
+            boolean granted = hasContactsPermission();
+            dispatchContactsPermission(granted);
+            String pending = pendingContactRequestId;
+            pendingContactRequestId = null;
+            if (pending != null) {
+                if (granted) {
+                    launchContactPicker(pending);
+                } else {
+                    dispatchContactsResult(
+                        pending, false, null, null, "permission_denied",
+                        "لم يُمنح إذن الوصول إلى جهات الاتصال. فعّله من إعدادات التطبيق."
+                    );
+                }
+            }
         }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != CONTACT_PICK_REQUEST) return;
+        final String requestId = pendingContactRequestId;
+        pendingContactRequestId = null;
+        if (requestId == null) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            dispatchContactsResult(requestId, false, null, null, "cancelled", "تم إلغاء اختيار جهة الاتصال.");
+            return;
+        }
+        Uri uri = data.getData();
+        String phone = "";
+        String name = "";
+        try (Cursor cursor = getContentResolver().query(
+                uri,
+                new String[]{
+                    ContactsContract.CommonDataKinds.Phone.NUMBER,
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+                },
+                null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                phone = cursor.getString(0) == null ? "" : cursor.getString(0);
+                name = cursor.getString(1) == null ? "" : cursor.getString(1);
+            }
+        } catch (Throwable ignored) {
+            // قد يعيد المنتقي رابط جهة اتصال وليس صف رقم — نجرب القراءة بمعرّف جهة الاتصال أدناه.
+        }
+        if (phone.trim().isEmpty()) {
+            String contactId = uri.getLastPathSegment();
+            if (contactId != null) {
+                try (Cursor cursor = getContentResolver().query(
+                        ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                        new String[]{
+                            ContactsContract.CommonDataKinds.Phone.NUMBER,
+                            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+                        },
+                        ContactsContract.CommonDataKinds.Phone.CONTACT_ID + "=?",
+                        new String[]{contactId},
+                        null)) {
+                    if (cursor != null && cursor.moveToFirst()) {
+                        phone = cursor.getString(0) == null ? "" : cursor.getString(0);
+                        if (name.isEmpty()) name = cursor.getString(1) == null ? "" : cursor.getString(1);
+                    }
+                } catch (Throwable ignored) {
+                    // لا شيء: نبلّغ الواجهة بالخطأ أدناه.
+                }
+            }
+        }
+        if (phone.trim().isEmpty()) {
+            dispatchContactsResult(requestId, false, null, null, "empty", "جهة الاتصال المختارة بلا رقم هاتف.");
+            return;
+        }
+        dispatchContactsResult(requestId, true, phone, name, null, null);
     }
 
     @Override
@@ -210,6 +288,64 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         });
+    }
+
+    /* ------------------------------ جهات الاتصال ------------------------------ */
+
+    private boolean hasContactsPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        return checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void dispatchContactsPermission(boolean granted) {
+        if (appWebView == null) return;
+        appWebView.evaluateJavascript(
+            "window.dispatchEvent(new CustomEvent('laundry-contacts-permission',{detail:{granted:" +
+            granted + "}}));", null);
+    }
+
+    /** إبلاغ الواجهة بنتيجة اختيار جهة الاتصال (نجاح بالرقم والاسم أو خطأ برمز ورسالة). */
+    private void dispatchContactsResult(
+            final String requestId,
+            final boolean ok,
+            final String phone,
+            final String name,
+            final String code,
+            final String error) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (appWebView == null || requestId == null) return;
+                try {
+                    JSONObject payload = new JSONObject();
+                    payload.put("ok", ok);
+                    if (phone != null) payload.put("phone", phone);
+                    if (name != null) payload.put("name", name);
+                    if (code != null) payload.put("code", code);
+                    if (error != null) payload.put("error", error);
+                    appWebView.evaluateJavascript(
+                        "window.LaundryContactsCallback && window.LaundryContactsCallback(" +
+                        JSONObject.quote(requestId) + "," + JSONObject.quote(payload.toString()) + ");", null);
+                } catch (Throwable ignored) {
+                    // تجاهل: الواجهة غير جاهزة
+                }
+            }
+        });
+    }
+
+    /** فتح منتقي جهات الاتصال في النظام لاختيار رقم هاتف محدد. */
+    private void launchContactPicker(final String requestId) {
+        try {
+            Intent pick = new Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI);
+            pendingContactRequestId = requestId;
+            startActivityForResult(pick, CONTACT_PICK_REQUEST);
+        } catch (Throwable t) {
+            pendingContactRequestId = null;
+            dispatchContactsResult(
+                requestId, false, null, null, "unavailable",
+                "لا يوجد تطبيق جهات اتصال على الجهاز."
+            );
+        }
     }
 
     private class NativeBridge {
@@ -374,6 +510,49 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
             sendSmsNative(cleaned, message, subscriptionId, requestId);
+        }
+
+        @JavascriptInterface
+        public boolean hasContactsPermission() {
+            return MainActivity.this.hasContactsPermission();
+        }
+
+        @JavascriptInterface
+        public void requestContactsPermission() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || hasContactsPermission()) {
+                        dispatchContactsPermission(true);
+                        return;
+                    }
+                    requestPermissions(new String[]{
+                        Manifest.permission.READ_CONTACTS
+                    }, CONTACTS_PERMISSION_REQUEST);
+                }
+            });
+        }
+
+        /**
+         * اختيار رقم من جهات الاتصال: يطلب صلاحية READ_CONTACTS عند أول استخدام،
+         * ثم يفتح منتقي النظام، وتصل النتيجة عبر window.LaundryContactsCallback.
+         */
+        @JavascriptInterface
+        public void pickContact(final String requestId) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (requestId == null || requestId.trim().isEmpty()) return;
+                    if (!hasContactsPermission()) {
+                        pendingContactRequestId = requestId;
+                        requestPermissions(new String[]{
+                            Manifest.permission.READ_CONTACTS
+                        }, CONTACTS_PERMISSION_REQUEST);
+                        return;
+                    }
+                    launchContactPicker(requestId);
+                }
+            });
         }
 
         @JavascriptInterface

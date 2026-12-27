@@ -41,5 +41,7 @@
     <!-- إرسال رسالة تأكيد جاهزية الطلب للموظف من شريحة الجهاز -->
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- اختيار رقم هاتف الموظف من جهات الاتصال أثناء إنشاء الطلب أو تعديل بياناته -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 </manifest>
