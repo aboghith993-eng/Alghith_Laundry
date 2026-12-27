@@ -2710,16 +2710,21 @@ def _build_app_bundle() -> dict[str, Any]:
         return {"ok": False, "error": "حزمة الواجهة غير موجودة على الخادم."}
     digest = hashlib.sha256()
     files: list[tuple[str, bytes]] = []
-    for base, _dirs, names in os.walk(root):
+    for base, dirs, names in os.walk(root):
+        dirs.sort()
         for name in sorted(names):
             path = os.path.join(base, name)
             rel = os.path.relpath(path, root).replace(os.sep, "/")
             with open(path, "rb") as handle:
                 data = handle.read()
-            digest.update(rel.encode("utf-8"))
-            digest.update(b"\x00")
-            digest.update(data)
             files.append((rel, data))
+    # ترتيب ثابت للملفات + طابع زمني ثابت داخل ZIP حتى تتطابق البصمة (sha256)
+    # بين جميع عمال gunicorn وبعد كل إعادة تشغيل، وإلا يفشل تحقق Checksum في OTA.
+    files.sort(key=lambda item: item[0])
+    for rel, data in files:
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\x00")
+        digest.update(data)
     version = "ota-" + digest.hexdigest()[:12]
     cached = _APP_BUNDLE_CACHE.get(version)
     if cached:
@@ -2727,7 +2732,10 @@ def _build_app_bundle() -> dict[str, Any]:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for rel, data in files:
-            archive.writestr(rel, data)
+            info = zipfile.ZipInfo(rel, date_time=(2020, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, data)
     payload = buffer.getvalue()
     result = {
         "ok": True,
@@ -2747,13 +2755,15 @@ def api_app_updates() -> Any:
     if not bundle.get("ok"):
         return jsonify({"error": bundle.get("error") or "لا يوجد تحديث."})
     version = bundle["version"]
-    return jsonify(
+    response = jsonify(
         {
             "version": version,
             "url": request.url_root.rstrip("/") + f"/api/app/bundle/{version}.zip",
             "checksum": bundle["checksum"],
         }
     )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @bp.route("/api/app/bundle/<version>.zip", methods=["GET"])

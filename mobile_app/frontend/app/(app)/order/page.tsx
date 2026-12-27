@@ -40,8 +40,6 @@ import {
   currency,
   deleteOrder,
   deliverOrder,
-  fetchOrderDetail,
-  getOrder,
 } from "@/lib/offlineStore";
 import { dateTimeLabel, money } from "@/lib/format";
 import { todayIso } from "@/lib/shift";
@@ -109,21 +107,17 @@ function OrderDetail() {
   const canReview = canConfirm(session);
   const canCancel = canReview && order.status === "pending";
   const currentOrder = order;
+  const selectedTotal = Object.values(deliverQty).reduce(
+    (sum, quantity) => sum + Number(quantity || 0),
+    0,
+  );
 
-  async function openDeliver() {
-    // بعض الطلبات المحفوظة محلياً لا تحمل معرّفات بنود الخادم بعد، فلا تظهر في نافذة
-    // التسليم. نجلب التفاصيل الآن (عند الاتصال) قبل فتح النافذة.
-    let current = lines;
-    if (lines.some((line) => !line.item_id) && online) {
-      // الطلب غير مرتبط بالخادم أو ببنوده: نزامنه أولاً ثم نجلب تفاصيله.
-      if (currentOrder.server_id) await fetchOrderDetail(Number(currentOrder.server_id));
-      else await syncNow();
-      const fresh = getOrder(currentOrder.client_uuid);
-      if (fresh) current = Object.values(fresh.items || {});
-    }
+  function openDeliver() {
+    // التسليم يُسجَّل محلياً فوراً دون انتظار المزامنة؛ الطابور يربط البنود بالخادم لاحقاً.
     const initial: Record<number, number> = {};
-    for (const line of current) {
-      if (line.item_id) initial[Number(line.item_id || line.service_item_id)] = 0;
+    for (const line of lines) {
+      const key = Number(line.item_id || line.service_item_id || 0);
+      if (key > 0) initial[key] = 0;
     }
     setDeliverQty(initial);
     setReceiverKind("same_employee");
@@ -179,7 +173,9 @@ function OrderDetail() {
         items: payload
           .map((piece) => {
             const line = Object.values(currentOrder.items).find(
-              (item) => Number(item.item_id) === Number(piece.id),
+              (item) =>
+                Number(item.item_id || 0) === Number(piece.id) ||
+                Number(item.service_item_id || 0) === Number(piece.id),
             );
             return `${line?.item_name || `صنف ${piece.id}`} ${piece.quantity}`;
           })
@@ -338,17 +334,15 @@ function OrderDetail() {
       )}
 
       {!order.server_id && (
-        <div className="alert alert-warn">
+        <div className="alert alert-info">
           <CloudUpload size={17} />
           <div className="grow">
-            <strong>الطلب محفوظ على الجهاز فقط.</strong>
-            <div className="small">يجب مزامنته مع الخادم قبل تسجيل التسليم أو الاعتماد.</div>
+            <strong>الطلب محفوظ على الجهاز.</strong>
+            <div className="small">
+              يمكنك تسجيل الاستلام والتسليم الآن دون انتظار المزامنة؛ سيُرسل الطلب والإجراءات
+              تلقائياً إلى الخادم عند توفر الاتصال.
+            </div>
           </div>
-          {online && (
-            <Button size="sm" variant="outline" loading={syncing} onClick={() => void syncNow()}>
-              مزامنة
-            </Button>
-          )}
         </div>
       )}
 
@@ -468,15 +462,9 @@ function OrderDetail() {
               </Link>
             )}
 
-            {canReceive && order.server_id && (
+            {canReceive && (
               <Button variant="primary" icon={Truck} block onClick={openDeliver} disabled={pieces.remaining <= 0}>
-                {pieces.remaining > 0 ? "تسجيل استلام / تسليم جزئي" : "تم استلام جميع القطع"}
-              </Button>
-            )}
-
-            {canReceive && !order.server_id && (
-              <Button variant="soft" icon={CloudUpload} block loading={syncing} onClick={() => void syncNow()}>
-                مزامنة الطلب قبل التسليم
+                {pieces.remaining > 0 ? "تسجيل استلام / تسليم" : "تم استلام جميع القطع"}
               </Button>
             )}
 
@@ -532,74 +520,86 @@ function OrderDetail() {
       >
         <div className="stack" style={{ gap: 9 }}>
           <div className="row-between">
-            <span className="muted small">المتبقي من الطلب: {pieces.remaining} قطعة</span>
+            <span className="muted small">
+              الأصناف: {lines.length} — إجمالي القطع: {pieces.sent} — المتبقي: {pieces.remaining}
+            </span>
             <Button size="sm" variant="ghost" onClick={deliverAll}>
               استلام الكل
             </Button>
           </div>
+          <div className="alert alert-info" style={{ padding: "8px 10px" }}>
+            <span className="small">
+              الكمية المحددة للاستلام الآن: <strong>{selectedTotal}</strong> قطعة
+            </span>
+          </div>
+          {!lines.length && <div className="alert alert-error">لا توجد أصناف في هذا الطلب.</div>}
           {lines.map((line, index) => {
-            if (!line.item_id && !line.service_item_id) return null;
-            const remaining = Math.max(
-              Number(line.quantity) - Number(line.received_quantity || 0),
-              0,
-            );
+            const key = Number(line.item_id || line.service_item_id || 0);
+            const quantity = Number(line.quantity || 0);
+            const received = Number(line.received_quantity || 0);
+            const remaining = Math.max(quantity - received, 0);
+            const selected = key > 0 ? Number(deliverQty[key] || 0) : 0;
             return (
-              <div key={line.item_id || index} className="deliver-line">
+              <div key={line.item_id || line.service_item_id || index} className="deliver-line">
                 <div>
                   <div className="line-name">{line.item_name}</div>
                   <div className="remain">
-                    الكمية {line.quantity} — المتبقي {remaining}
+                    الكمية {quantity} — المستلم {received} — المتبقي {remaining}
                   </div>
                 </div>
-                <div className="qty-stepper">
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label="إنقاص الكمية"
-                    disabled={remaining <= 0}
-                    onClick={() =>
-                      setDeliverQty((current) => {
-                        const value = Number(current[Number(line.item_id || line.service_item_id)] || 0);
-                        return { ...current, [Number(line.item_id || line.service_item_id)]: Math.max(0, value - 1) };
-                      })
-                    }
-                  >
-                    <Minus size={14} />
-                  </button>
-                  <TextInput
-                    type="number"
-                    min={0}
-                    max={remaining}
-                    step="any"
-                    value={deliverQty[Number(line.item_id || line.service_item_id)] ?? ""}
-                    disabled={remaining <= 0}
-                    onChange={(event) => {
-                      const parsed = Number(event.target.value);
-                      setDeliverQty((current) => ({
-                        ...current,
-                        [Number(line.item_id || line.service_item_id)]: Number.isFinite(parsed)
-                          ? Math.max(0, Math.min(parsed, remaining))
-                          : 0,
-                      }));
-                    }}
-                    inputMode="decimal"
-                    placeholder="0"
-                  />
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label="زيادة الكمية"
-                    disabled={remaining <= 0}
-                    onClick={() =>
-                      setDeliverQty((current) => {
-                        const value = Number(current[Number(line.item_id || line.service_item_id)] || 0);
-                        return { ...current, [Number(line.item_id || line.service_item_id)]: Math.min(remaining, value + 1) };
-                      })
-                    }
-                  >
-                    <Plus size={14} />
-                  </button>
-                </div>
+                {key > 0 ? (
+                  <div className="qty-stepper">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="إنقاص الكمية"
+                      disabled={remaining <= 0}
+                      onClick={() =>
+                        setDeliverQty((current) => ({
+                          ...current,
+                          [key]: Math.max(0, Number(current[key] || 0) - 1),
+                        }))
+                      }
+                    >
+                      <Minus size={14} />
+                    </button>
+                    <TextInput
+                      type="number"
+                      min={0}
+                      max={remaining}
+                      step="any"
+                      value={selected}
+                      disabled={remaining <= 0}
+                      onChange={(event) => {
+                        const parsed = Number(event.target.value);
+                        setDeliverQty((current) => ({
+                          ...current,
+                          [key]: Number.isFinite(parsed)
+                            ? Math.max(0, Math.min(parsed, remaining))
+                            : 0,
+                        }));
+                      }}
+                      inputMode="decimal"
+                      placeholder="0"
+                    />
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="زيادة الكمية"
+                      disabled={remaining <= 0}
+                      onClick={() =>
+                        setDeliverQty((current) => ({
+                          ...current,
+                          [key]: Math.min(remaining, Number(current[key] || 0) + 1),
+                        }))
+                      }
+                    >
+                      <Plus size={14} />
+                    </button>
+                  </div>
+                ) : (
+                  <span className="small muted">بانتظار ربط الصنف</span>
+                )}
               </div>
             );
           })}

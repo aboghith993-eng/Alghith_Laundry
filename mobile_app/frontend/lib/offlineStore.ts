@@ -1054,6 +1054,9 @@ export async function fetchOrderDetail(orderId: number): Promise<boolean> {
     (order) => Number(order.server_id) === Number(orderId) || order.client_uuid === row.client_uuid,
   );
   if (local && Array.isArray(row.items)) {
+    const hasPendingDelivery = state.ops.some(
+      (op) => op.client_uuid === local.client_uuid && op.type === "deliver",
+    );
     const used = new Set<number>();
     const pool = row.items;
     for (const line of Object.values(local.items)) {
@@ -1066,7 +1069,8 @@ export async function fetchOrderDetail(orderId: number): Promise<boolean> {
       if (match) {
         used.add(Number(match.id));
         line.item_id = Number(match.id);
-        line.received_quantity = num(match.received_quantity);
+        // مع وجود تسليم محلي معلّق تبقى الكمية المستلمة المحلية هي المرجع حتى تُزامن.
+        if (!hasPendingDelivery) line.received_quantity = num(match.received_quantity);
       }
     }
     local.subtotal = num(row.subtotal);
@@ -1340,7 +1344,7 @@ export async function deliverOrder(
   pieces: DeliveryPiece[],
   receiver: { kind: "same_employee" | "other"; name?: string },
 ): Promise<{ ok: boolean; error?: string }> {
-  let order = getOrder(uuidValue);
+  const order = getOrder(uuidValue);
   if (!order) return { ok: false, error: "الطلب غير موجود." };
   if (order.status === "rejected") {
     return { ok: false, error: "لا يمكن تسجيل استلام لطلب ملغى." };
@@ -1349,13 +1353,7 @@ export async function deliverOrder(
     return { ok: false, error: "اكتب اسم مستلم الأصناف الآخر." };
   }
 
-  // إن كانت معرّفات بنود الخادم غير محمّلة بعد، نجلب الطلب مرة واحدة عند الاتصال.
-  const needsItems = Object.values(order.items).some((line) => !line.item_id);
-  if (needsItems && order.server_id && isOnlineSession()) {
-    await fetchOrderDetail(Number(order.server_id));
-    order = getOrder(uuidValue) || order;
-  }
-
+  // التسليم يُطبَّق محلياً دائماً؛ ربط البنود بمعرّفات الخادم يتم في الطابور عند المزامنة.
   const lineById = new Map<number, OrderLine>();
   const lineByService = new Map<number, OrderLine>();
   for (const line of Object.values(order.items)) {
