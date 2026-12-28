@@ -389,13 +389,13 @@ export default function SettingsPage() {
           </div>
           <Field
             label="رسالة اعتماد الطلب (المتعهد/المشرف)"
-            hint="المتغيرات: {employee} اسم الموظف، {reference} رقم الطلب، {date} التاريخ، {company} اسم المغسلة. تُرسل إلى رقم هاتف الموظف حتى لو كان المستلم شخصاً آخر."
+            hint="المتغيرات: {employee} اسم الموظف، {items} الأصناف والكميات، {reference} رقم الطلب، {date} التاريخ، {company} اسم المغسلة. تُرسل إلى رقم هاتف الموظف، وإن تجاوزت 70 حرفًا تُختصر تلقائيًا إلى جزء SMS واحد."
           >
             <TextArea rows={2} value={smsTemplate} onChange={(event) => setSmsTemplate(event.target.value)} />
           </Field>
           <Field
             label="رسالة تسليم القطع (المتعهد)"
-            hint="المتغيرات: {employee} اسم الموظف، {reference} رقم الطلب، {date} التاريخ. تُرسل فور التسليم من جهاز المتعهد دون إنترنت."
+            hint="المتغيرات: {employee} الاسم، {items} الأصناف والكميات، {reference} رقم الطلب، {date} التاريخ، {delivery} صيغة التسليم. تُرسل فور التسليم دون إنترنت، وتُختصر تلقائيًا لتبقى ضمن جزء SMS واحد."
           >
             <TextArea rows={2} value={deliveryTemplate} onChange={(event) => setDeliveryTemplate(event.target.value)} />
           </Field>

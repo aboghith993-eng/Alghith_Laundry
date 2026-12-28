@@ -231,10 +231,15 @@ export async function flushSmsOutbox(): Promise<{ sent: number; failed: number }
 
 /* ------------- رسائل الطلبات من جهاز المتعهد (تعمل دون إنترنت) ------------- */
 
-export const DEFAULT_ORDER_TEMPLATE =
-  "عزيزي {employee} تم استلام منكم\n{items}\nرقم طلبكم {reference}\nمتعهد المغسلة ، وشكر";
-export const DEFAULT_DELIVERY_TEMPLATE =
-  "عزيزي {employee} {delivery}\n{items} للطلب رقم {reference}\nمتعهد المغسلة وشكرا";
+/**
+ * حد الرسالة التي تُرسل كجزء واحد (SMS single-part) عندما تحتوي حروفًا عربية (UCS-2):
+ * 70 وحدة UTF-16. الرسائل الأطول تنقسم إلى جزأين على شبكات CDMA فيتأخر تأكيدها
+ * دقائق (وقد يتعطل تسليمها)، لذلك نُبقي نص رسالة الطلب/التسليم ضمن هذا الحد.
+ */
+export const SINGLE_PART_SMS_LIMIT = 70;
+
+export const DEFAULT_ORDER_TEMPLATE = "{employee}: استلام {items} | {reference}";
+export const DEFAULT_DELIVERY_TEMPLATE = "{employee}: تسليم {items} | {reference}";
 
 const KEY_SMS_SIM = "ln_sms_sim";
 
@@ -257,12 +262,94 @@ export function shortName(name: string): string {
   return `${parts[0]} ${parts[parts.length - 1]}`;
 }
 
+const cleanSmsText = (value?: string) => (value || "").replace(/\s+/g, " ").trim();
+
+function splitItems(items?: string): string[] {
+  return (items || "")
+    .split(/\r?\n/)
+    .map((line) => cleanSmsText(line))
+    .filter(Boolean);
+}
+
+/** وصف مختصر لعدد القطع عندما لا تتسع الرسالة لعرض كل الأصناف. */
+function itemsPiecesLabel(items: string[]): string {
+  let total = 0;
+  for (const line of items) {
+    const match = line.match(/(\d+)\s*$/);
+    if (!match) return items.length === 1 ? "صنف واحد" : `${items.length} أصناف`;
+    total += Number(match[1]);
+  }
+  if (total <= 0) return items.length === 1 ? "صنف واحد" : `${items.length} أصناف`;
+  if (total === 1) return "قطعة واحدة";
+  if (total === 2) return "قطعتان";
+  return total >= 3 && total <= 10 ? `${total} قطع` : `${total} قطعة`;
+}
+
+/** أكبر عدد من الأصناف الأولى يتسع ضمن الميزانية، مع «+N» لعدد الأصناف الباقية. */
+function fitItemsText(items: string[], budget: number): string {
+  if (!items.length || budget <= 0) return "";
+  const full = items.join("، ");
+  if (full.length <= budget) return full;
+  for (let take = items.length - 1; take >= 1; take -= 1) {
+    const rest = items.length - take;
+    const text = `${items.slice(0, take).join("، ")} +${rest}`;
+    if (text.length <= budget) return text;
+  }
+  return "";
+}
+
+/**
+ * نسخة مختصرة من رسالة الطلب/التسليم لا تتجاوز 70 حرفًا (جزء SMS واحد):
+ * «شوقي الجبري: استلام غسل ملاية سرير 1 | LND-2612-000461».
+ * عند طول الأصناف نذكر أول الأصناف + عدد الباقي، ثم نكتفي بعدد القطع.
+ */
+function buildSinglePartOrderMessage(
+  kind: "created" | "delivered",
+  params: { employeeName: string; reference: string; date: string; company?: string; items?: string; receiver?: string },
+): string {
+  const items = splitItems(params.items);
+  const fullName = cleanSmsText(shortName(params.employeeName)) || "الموظف";
+  const firstName = cleanSmsText(params.employeeName).split(" ")[0] || "الموظف";
+  const reference = cleanSmsText(params.reference);
+  const receiver = cleanSmsText(params.receiver);
+  const action = kind === "created" ? "استلام" : receiver ? `تسليم إلى ${receiver}` : "تسليم";
+  const compose = (name: string, itemsText: string) =>
+    `${name}: ${action}${itemsText ? ` ${itemsText}` : ""}${reference ? ` | ${reference}` : ""}`;
+  const fits = (text: string) => text.length <= SINGLE_PART_SMS_LIMIT;
+
+  const withAllItems = compose(fullName, items.join("، "));
+  if (fits(withAllItems)) return withAllItems;
+
+  const summary = items.length ? itemsPiecesLabel(items) : "";
+  const names = fullName === firstName ? [fullName] : [fullName, firstName];
+  for (const name of names) {
+    if (items.length) {
+      const suffix = reference ? ` | ${reference}`.length : 0;
+      const budget = SINGLE_PART_SMS_LIMIT - `${name}: ${action} `.length - suffix;
+      const fitted = fitItemsText(items, budget);
+      if (fitted) return compose(name, fitted);
+    }
+    const withSummary = compose(name, summary);
+    if (fits(withSummary)) return withSummary;
+  }
+
+  // حالة نادرة: اسم أو رقم طلب طويل جدًا — نكتفي بالاسم الأول والملخص ثم نقصّ الاسم.
+  let name = firstName;
+  let result = compose(name, summary);
+  while (!fits(result) && name.length > 1) {
+    name = name.slice(0, -1).trim();
+    result = compose(name, summary);
+  }
+  if (fits(result)) return result;
+  result = `${firstName}: ${action}`;
+  return fits(result) ? result : result.slice(0, SINGLE_PART_SMS_LIMIT);
+}
+
 export function buildOrderMessage(
   kind: "created" | "delivered",
   params: { employeeName: string; reference: string; date: string; company?: string; items?: string; receiver?: string },
 ): string {
   const key = kind === "created" ? "sms_template" : "sms_template_delivery";
-  const fallback = kind === "created" ? DEFAULT_ORDER_TEMPLATE : DEFAULT_DELIVERY_TEMPLATE;
   let template = "";
   try {
     template = (settings()[key] || "").trim();
@@ -271,14 +358,20 @@ export function buildOrderMessage(
   }
   // القوالب القديمة بدون {items} تُتجاوز: الصيغة المتفق عليها تحمل الأصناف والكميات.
   if (template && !template.includes("{items}")) template = "";
-  const delivery = params.receiver ? `تم تسليم الأخ /${params.receiver}` : "تم تسليمكم";
-  return (template || fallback)
-    .replaceAll("{employee}", shortName(params.employeeName) || "الموظف")
-    .replaceAll("{delivery}", delivery)
-    .replaceAll("{items}", params.items || "—")
-    .replaceAll("{reference}", params.reference || "")
-    .replaceAll("{date}", params.date || "")
-    .replaceAll("{company}", params.company || "مغسلة الشركة");
+  if (template) {
+    const delivery = params.receiver ? `تم تسليم الأخ /${params.receiver}` : "تم تسليمكم";
+    const rendered = template
+      .replaceAll("{employee}", shortName(params.employeeName) || "الموظف")
+      .replaceAll("{delivery}", delivery)
+      .replaceAll("{items}", params.items || "—")
+      .replaceAll("{reference}", params.reference || "")
+      .replaceAll("{date}", params.date || "")
+      .replaceAll("{company}", params.company || "مغسلة الشركة");
+    // القالب المخصص يُستخدم كما هو ما دام يبقى جزءًا واحدًا (≤ 70 حرفًا)؛
+    // وإلا نعود للنسخة المختصرة المضمونة حتى لا تنقسم الرسالة على CDMA.
+    if (rendered.length <= SINGLE_PART_SMS_LIMIT) return rendered;
+  }
+  return buildSinglePartOrderMessage(kind, params);
 }
 
 /**
