@@ -2783,9 +2783,13 @@ def _build_app_bundle() -> dict[str, Any]:
     return result
 
 
-@bp.route("/api/app/updates", methods=["GET"])
+@bp.route("/api/app/updates", methods=["GET", "POST"])
 def api_app_updates() -> Any:
-    """نقطة فحص التحديث التي يستدعيها CapacitorUpdater داخل التطبيق."""
+    """نقطة فحص التحديث التي يستدعيها CapacitorUpdater داخل التطبيق.
+
+    ملاحظة: إضافة Capgo (getLatest) ترسل طلب POST بجسم JSON إلى هذا العنوان،
+    بينما تسمح GET للفحص اليدوي والمتصفح. الجسم المُرسل لا يُستخدم في الرد.
+    """
     bundle = _build_app_bundle()
     if not bundle.get("ok"):
         return jsonify({"error": bundle.get("error") or "لا يوجد تحديث."})

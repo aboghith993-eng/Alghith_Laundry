@@ -23,6 +23,8 @@ const config: CapacitorConfig = {
       autoUpdate: "onLaunch",
       updateUrl: "https://alghith-laundry.onrender.com/api/app/updates",
       appReadyTimeout: 20000,
+      // مهلة HTTP بالثواني (الافتراضي 20 ثانية) — أول طلب بعد إقلاع Render قد يتأخر.
+      responseTimeout: 60,
       resetWhenUpdate: true,
       autoDeleteFailed: true,
       autoDeletePrevious: true,
