@@ -46,7 +46,7 @@ import { todayIso } from "@/lib/shift";
 import { canConfirm, canDeleteOrder, canDeliver, canEditOrder } from "@/lib/permissions";
 import { fulfillmentBadge, orderPieces, orderStatusBadge, orderTitle, syncBadge } from "@/lib/orderDisplay";
 import { printReportSections, shareText } from "@/lib/export";
-import { sendOrderNotice } from "@/lib/sms";
+import { isSmsTimeoutError, sendOrderNotice } from "@/lib/sms";
 import type { DeliveryPiece } from "@/lib/types";
 
 function OrderDetail() {
@@ -183,7 +183,10 @@ function OrderDetail() {
         .join("\n");
       const smsReceiver = receiverKind === "other" ? receiverName.trim() : "";
       void (async () => {
+        let submitted = false;
         try {
+          // التأكيد يظهر فور تسليم الرسالة لنظام Android، ولا ننتظر تأكيد الشبكة
+          // الذي قد يتأخر دقائق على CDMA. إن رفضت الشبكة الرسالة لاحقًا يظهر تنبيه بذلك.
           const noticeError = await sendOrderNotice("delivered", {
             employeeName: smsEmployeeName,
             phone: smsPhone,
@@ -191,13 +194,27 @@ function OrderDetail() {
             date: smsDate,
             items: smsItems,
             receiver: smsReceiver,
+            onSubmitted: () => {
+              submitted = true;
+              toast(`أُرسلت رسالة SMS إلى ${smsEmployeeName}.`, "success");
+            },
           });
-          if (noticeError) toast(`سُجّل التسليم، لكن لم تُرسل رسالة SMS: ${noticeError}`, "info");
-          else toast(`أُرسلت رسالة SMS إلى ${smsEmployeeName}.`, "success");
+          if (noticeError) {
+            if (!submitted) {
+              toast(`سُجّل التسليم، لكن لم تُرسل رسالة SMS: ${noticeError}`, "info");
+            } else if (isSmsTimeoutError(noticeError)) {
+              toast(`تأخّر تأكيد الشبكة لرسالة SMS إلى ${smsEmployeeName}؛ راجع الرسائل المُرسلة.`, "info");
+            } else {
+              toast(`تعذّر إرسال رسالة SMS إلى ${smsEmployeeName}: ${noticeError}`, "error");
+            }
+          }
         } catch (error) {
+          const detail = error instanceof Error ? error.message : "خطأ غير متوقع";
           toast(
-            `سُجّل التسليم، لكن لم تُرسل رسالة SMS: ${error instanceof Error ? error.message : "خطأ غير متوقع"}`,
-            "info",
+            submitted
+              ? `تعذّر إرسال رسالة SMS إلى ${smsEmployeeName}: ${detail}`
+              : `سُجّل التسليم، لكن لم تُرسل رسالة SMS: ${detail}`,
+            submitted ? "error" : "info",
           );
         }
       })();

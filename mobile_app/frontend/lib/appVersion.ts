@@ -1,2 +1,2 @@
 /** إصدار واجهة الويب المحزومة داخل التطبيق. */
-export const WEB_VERSION_LABEL = "V3.0.3";
+export const WEB_VERSION_LABEL = "V3.0.4";

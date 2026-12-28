@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * ط¥ط±ط³ط§ظ„ ط±ط³ط§ط¦ظ„ SMS ظ…ظ† ط´ط±ظٹط­ط© ط§ظ„ط¬ظ‡ط§ط² (ط´ط±ظٹط­ط© ظ…ط´ط±ظپ ط§ظ„ط³ظƒظ† ط£ظˆ ظ…ط¯ظٹط± ط§ظ„ظ†ط¸ط§ظ…)
- * ط¹ط¨ط± ط¬ط³ط± Android ط§ظ„ط£طµظ„ظٹطŒ ظ…ط¹ ط§ط®طھظٹط§ط± ط§ظ„ط´ط±ظٹط­ط©طŒ ط§ظ„طµظ„ط§ط­ظٹط§طھطŒ ظˆط³ط¬ظ„ ط¢ط®ط± ط§ظ„ط¥ط´ط¹ط§ط±ط§طھ.
+ * إرسال رسائل SMS من شريحة الجهاز (شريحة مشرف السكن أو مدير النظام)
+ * عبر جسر Android الأصلي، مع اختيار الشريحة، الصلاحيات، وسجل آخر الإشعارات.
  */
 
 import { apiRequest, settings } from "./offlineStore";
@@ -18,9 +18,9 @@ import {
 
 export type SimOption = { slot: number; label: string };
 
-/** ط§ظ„ظ‚ط§ظ„ط¨ ط§ظ„ط§ظپطھط±ط§ط¶ظٹ ظ„ط¥ط´ط¹ط§ط± ط§ظ„ط³ط§ظƒظ† ط§ظ„ظ…طھط¬ط§ظˆط² ظ„ظ…ط¯ط© ط§ظ„طھط³ظ„ظٹظ…. */
+/** القالب الافتراضي لإشعار الساكن المتجاوز لمدة التسليم. */
 export const DEFAULT_NOTICE_TEMPLATE =
-  "ط¹ط²ظٹط²ظ†ط§ {employee}طŒ ظ†ظˆط¯ ط¥ط´ط¹ط§ط±ظƒ ط¨ط£ظ†ظ‡ ظ…ط¶ظ‰ {days} ظٹظˆظ… ط¯ظˆط§ظ… ظپط¹ظ„ظٹ ط¯ظˆظ† طھط³ظ„ظٹظ… ط£ط؛ط±ط§ط¶ ط§ظ„ظ†ظˆظ… ط§ظ„ط®ط§طµط© ط¨ظƒ ط¥ظ„ظ‰ ط§ظ„ظ…ط؛ط³ظ„ط©. ظ†ط±ط¬ظˆ طھط³ظ„ظٹظ…ظ‡ط§ ظپظٹ ط£ظ‚ط±ط¨ ظˆظ‚طھ ظ…ظ…ظƒظ†. â€” ظ…ط؛ط³ظ„ط© ط§ظ„ط؛ظٹط«";
+  "عزيزنا {employee}، نود إشعارك بأنه مضى {days} يوم دوام فعلي دون تسليم أغراض النوم الخاصة بك إلى المغسلة. نرجو تسليمها في أقرب وقت ممكن. — مغسلة الغيث";
 
 const KEY_NOTICE_TEMPLATE = "ln_notice_template";
 const KEY_NOTICE_LOG = "ln_notice_log";
@@ -31,7 +31,7 @@ export type NoticeLog = Record<string, NoticeLogEntry>;
 const pendingRequests = new Map<string, (error: string | null) => void>();
 let sequence = 0;
 
-/* ط±ط¯ ط§ظ„ظ€ Android ط§ظ„ط£طµظ„ظٹ ط¨ط¹ط¯ ظ…ط­ط§ظˆظ„ط© ط§ظ„ط¥ط±ط³ط§ظ„ ظ„ظƒظ„ ظ…ظ‚ط·ط¹ ظ…ظ† ط§ظ„ط±ط³ط§ظ„ط©. */
+/* رد الـ Android الأصلي بعد محاولة الإرسال لكل مقطع من الرسالة. */
 if (typeof window !== "undefined") {
   (window as unknown as { LaundrySmsCallback?: (requestId: string, error: string | null) => void }).LaundrySmsCallback =
     (requestId, error) => {
@@ -69,7 +69,7 @@ export function onSmsPermission(handler: (granted: boolean) => void): () => void
   return () => window.removeEventListener("laundry-sms-permission", listener);
 }
 
-/** ط§ظ„ط´ط±ط§ط¦ط­ ط§ظ„ظ…طھط§ط­ط© ظپظٹ ط§ظ„ط¬ظ‡ط§ط² (1-4) ظ…ط¹ ط§ط³ظ… ط§ظ„ظ…ط´ط؛ظ‘ظ„ ظˆط§ظ„ط±ظ‚ظ… ط¥ظ† ط³ظڈظ…ط­ ط¨ظ‚ط±ط§ط،طھظ‡. */
+/** الشرائح المتاحة في الجهاز (1-4) مع اسم المشغّل والرقم إن سُمح بقراءته. */
 export function simOptions(): SimOption[] {
   const options: SimOption[] = [];
   const seen = new Set<number>();
@@ -77,11 +77,11 @@ export function simOptions(): SimOption[] {
     const slot = Number(sim.simSlotIndex) + 1;
     if (!slot || seen.has(slot)) continue;
     seen.add(slot);
-    const name = sim.displayName || sim.carrierName || `ط§ظ„ط´ط±ظٹط­ط© ${slot}`;
-    options.push({ slot, label: sim.number ? `${name} â€” ${sim.number}` : name });
+    const name = sim.displayName || sim.carrierName || `الشريحة ${slot}`;
+    options.push({ slot, label: sim.number ? `${name} — ${sim.number}` : name });
   }
   if (!options.length) {
-    for (let slot = 1; slot <= 4; slot += 1) options.push({ slot, label: `ط§ظ„ط´ط±ظٹط­ط© ${slot}` });
+    for (let slot = 1; slot <= 4; slot += 1) options.push({ slot, label: `الشريحة ${slot}` });
   }
   return options.sort((a, b) => a.slot - b.slot);
 }
@@ -92,20 +92,37 @@ function subscriptionForSlot(slot: number): SmsSubscription | null {
   return subscriptions.find((entry) => Number(entry.simSlotIndex) + 1 === wanted) || subscriptions[0] || null;
 }
 
-/** ط¥ط±ط³ط§ظ„ ط±ط³ط§ظ„ط© ظˆط§ط­ط¯ط©. ظٹط¹ظٹط¯ ظ†طµ ط§ظ„ط®ط·ط£ ط£ظˆ null ط¹ظ†ط¯ ط§ظ„ظ†ط¬ط§ط­. */
+/**
+ * هل الخطأ مجرد انتهاء مهلة انتظار تأكيد الشبكة؟ على شبكات CDMA قد يتأخر تأكيد
+ * الجزء الثاني من الرسالة الطويلة دقائق، والرسالة تكون قد أُرسلت فعلًا رغم ذلك.
+ */
+export function isSmsTimeoutError(error: string | null | undefined): boolean {
+  const text = String(error || "");
+  return (
+    text.includes("المهلة") ||
+    text.includes("لم يصل تأكيد الإرسال") ||
+    text.includes("لم تصل نتيجة الإرسال")
+  );
+}
+
+/** إرسال رسالة واحدة. يعيد نص الخطأ أو null عند النجاح. */
 export function sendSms({
   phone,
   message,
   simSlot = 1,
+  onSubmitted,
 }: {
   phone: string;
   message: string;
   simSlot?: number;
-}): Promise<string | null> {  if (!smsAvailable()) return Promise.resolve("ط¥ط±ط³ط§ظ„ ط§ظ„ط±ط³ط§ط¦ظ„ ظ…طھط§ط­ ط¯ط§ط®ظ„ طھط·ط¨ظٹظ‚ Android ظپظ‚ط·.");
-  if (!hasSmsPermission()) return Promise.resolve("ظ„ظ… طھظڈظ…ظ†ط­ طµظ„ط§ط­ظٹط© ط¥ط±ط³ط§ظ„ ط§ظ„ط±ط³ط§ط¦ظ„ ط¨ط¹ط¯.");
+  /** يُستدعى فور تسليم الرسالة لنظام Android (قبل تأكيد الشبكة الذي قد يتأخر دقائق على CDMA). */
+  onSubmitted?: () => void;
+}): Promise<string | null> {
+  if (!smsAvailable()) return Promise.resolve("إرسال الرسائل متاح داخل تطبيق Android فقط.");
+  if (!hasSmsPermission()) return Promise.resolve("لم تُمنح صلاحية إرسال الرسائل بعد.");
   const cleaned = (phone || "").replace(/[^0-9+]/g, "");
-  if (!cleaned) return Promise.resolve("ط±ظ‚ظ… ط§ظ„ظ‡ط§طھظپ ط؛ظٹط± ظ…طھظˆظپط±.");
-  if (!message.trim()) return Promise.resolve("ظ†طµ ط§ظ„ط±ط³ط§ظ„ط© ظپط§ط±ط؛.");
+  if (!cleaned) return Promise.resolve("رقم الهاتف غير متوفر.");
+  if (!message.trim()) return Promise.resolve("نص الرسالة فارغ.");
 
   sequence += 1;
   const requestId = `sms-${Date.now()}-${sequence}`;
@@ -116,17 +133,25 @@ export function sendSms({
       nativeSendSms(cleaned, message, sim ? sim.subscriptionId : -1, requestId);
     } catch (error) {
       pendingRequests.delete(requestId);
-      resolve(error instanceof Error ? error.message : "طھط¹ط°ط± ط¥ط±ط³ط§ظ„ ط§ظ„ط±ط³ط§ظ„ط©.");
+      resolve(error instanceof Error ? error.message : "تعذر إرسال الرسالة.");
       return;
     }
-    // ظ…ظ‡ظ„ط© ط£ظ…ط§ظ† ط¥ظ† ظ„ظ… ظٹطµظ„ ط±ط¯ ظ…ظ† ط§ظ„ظ†ط¸ط§ظ….
+    // الرسالة أصبحت في عهدة النظام؛ نُبلغ الواجهة فورًا بدل انتظار تأكيد الشبكة.
+    if (onSubmitted) {
+      try {
+        onSubmitted();
+      } catch {
+        /* لا نُفشل الإرسال بسبب خطأ في الإشعار */
+      }
+    }
+    // مهلة أمان إن لم يصل رد من النظام.
     setTimeout(() => {
-      if (pendingRequests.delete(requestId)) resolve("ظ„ظ… ظٹطµظ„ طھط£ظƒظٹط¯ ط§ظ„ط¥ط±ط³ط§ظ„ ظ…ظ† ط§ظ„ط¬ظ‡ط§ط².");
+      if (pendingRequests.delete(requestId)) resolve("لم يصل تأكيد الإرسال من الجهاز.");
     }, 330_000);
   });
 }
 
-/* ------------------------- ط§ظ„ظ‚ط§ظ„ط¨ ظˆط§ظ„ط³ط¬ظ„ ط§ظ„ظ…ط­ظ„ظٹ ------------------------- */
+/* ------------------------- القالب والسجل المحلي ------------------------- */
 
 export function noticeTemplate(): string {
   if (typeof window === "undefined") return DEFAULT_NOTICE_TEMPLATE;
@@ -140,10 +165,10 @@ export function saveNoticeTemplate(value: string): void {
   else window.localStorage.removeItem(KEY_NOTICE_TEMPLATE);
 }
 
-/** ط¨ظ†ط§ط، ظ†طµ ط§ظ„ط±ط³ط§ظ„ط©: ظٹط³طھط¨ط¯ظ„ {employee} ط¨ط§ط³ظ… ط§ظ„ط³ط§ظƒظ† ظˆ{days} ط¨ط¹ط¯ط¯ ط£ظٹط§ظ… ط§ظ„ط¯ظˆط§ظ…. */
+/** بناء نص الرسالة: يستبدل {employee} باسم الساكن و{days} بعدد أيام الدوام. */
 export function buildNoticeMessage(employeeName: string, days: number | null, template: string): string {
   return (template || DEFAULT_NOTICE_TEMPLATE)
-    .replaceAll("{employee}", employeeName || "ط§ظ„ط³ط§ظƒظ†")
+    .replaceAll("{employee}", employeeName || "الساكن")
     .replaceAll("{days}", days == null ? "30" : String(days));
 }
 
@@ -160,7 +185,7 @@ export function loadNoticeLog(): NoticeLog {
 export function markNoticeSent(key: string, entry: NoticeLogEntry): NoticeLog {
   const log = loadNoticeLog();
   log[key] = entry;
-  // ظ†ط­طھظپط¸ ط¨ط¢ط®ط± 500 ط¥ط´ط¹ط§ط± ظپظ‚ط· ط­طھظ‰ ظ„ط§ طھطھط¶ط®ظ… ط¨ظٹط§ظ†ط§طھ ط§ظ„ط¬ظ‡ط§ط².
+  // نحتفظ بآخر 500 إشعار فقط حتى لا تتضخم بيانات الجهاز.
   const trimmed = Object.fromEntries(
     Object.entries(log)
       .sort((a, b) => (b[1].at || "").localeCompare(a[1].at || ""))
@@ -169,12 +194,12 @@ export function markNoticeSent(key: string, entry: NoticeLogEntry): NoticeLog {
   try {
     window.localStorage.setItem(KEY_NOTICE_LOG, JSON.stringify(trimmed));
   } catch {
-    /* ظ…ط³ط§ط­ط© ط§ظ„طھط®ط²ظٹظ† ظ…ظ…طھظ„ط¦ط© */
+    /* مساحة التخزين ممتلئة */
   }
   return trimmed;
 }
 
-/** ط¥ط±ط³ط§ظ„ طµظ†ط¯ظˆظ‚ ط±ط³ط§ط¦ظ„ ط§ظ„ط®ط§ط¯ظ… ط§ظ„ظ…ط¹ظ„ظ‘ظ‚ ظ…ظ† ط´ط±ظٹط­ط© ط§ظ„ط¬ظ‡ط§ط² ط«ظ… ط¥ط¨ظ„ط§ط؛ ط§ظ„ط®ط§ط¯ظ… ط¨ط§ظ„ظ†طھظٹط¬ط©. */
+/** إرسال صندوق رسائل الخادم المعلّق من شريحة الجهاز ثم إبلاغ الخادم بالنتيجة. */
 export async function flushSmsOutbox(): Promise<{ sent: number; failed: number }> {
   if (!smsAvailable() || !hasSmsPermission()) return { sent: 0, failed: 0 };
   const res = await apiRequest<{
@@ -196,14 +221,13 @@ export async function flushSmsOutbox(): Promise<{ sent: number; failed: number }
         body: { status: error ? "failed" : "sent", error: error || "" },
       });
     } catch {
-      /* ظٹط¨ظ‚ظ‰ ظ…ط¹ظ„ظ‘ظ‚ط§ظ‹ ظˆظٹظڈط¹ط§ط¯ ظ„ط§ط­ظ‚ط§ظ‹ */
+      /* يبقى معلّقاً ويُعاد لاحقاً */
     }
     if (error) failed += 1;
     else sent += 1;
   }
   return { sent, failed };
 }
-
 
 /* ------------- رسائل الطلبات من جهاز المتعهد (تعمل دون إنترنت) ------------- */
 
@@ -263,11 +287,25 @@ export function buildOrderMessage(
  */
 export async function sendOrderNotice(
   kind: "created" | "delivered",
-  params: { employeeName: string; phone: string; reference: string; date: string; items?: string; receiver?: string },
+  params: {
+    employeeName: string;
+    phone: string;
+    reference: string;
+    date: string;
+    items?: string;
+    receiver?: string;
+    /** يُستدعى فور تسليم الرسالة لنظام Android لإظهار التأكيد مباشرة. */
+    onSubmitted?: () => void;
+  },
 ): Promise<string | null> {
   const phone = (params.phone || "").replace(/[^0-9+]/g, "");
   if (!phone) return "الموظف بلا رقم هاتف مسجّل.";
   if (!smsAvailable()) return "إرسال الرسائل متاح داخل تطبيق Android فقط.";
   if (!hasSmsPermission()) return "صلاحية إرسال الرسائل غير ممنوحة.";
-  return sendSms({ phone, message: buildOrderMessage(kind, params), simSlot: getSmsSimSlot() });
+  return sendSms({
+    phone,
+    message: buildOrderMessage(kind, params),
+    simSlot: getSmsSimSlot(),
+    onSubmitted: params.onSubmitted,
+  });
 }

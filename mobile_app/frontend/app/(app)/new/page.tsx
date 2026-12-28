@@ -38,7 +38,7 @@ import {
   updateOrder,
 } from "@/lib/offlineStore";
 import { employeeCycle, shiftWarnings, todayIso } from "@/lib/shift";
-import { sendOrderNotice } from "@/lib/sms";
+import { isSmsTimeoutError, sendOrderNotice } from "@/lib/sms";
 import { money } from "@/lib/format";
 import { canCreateOrder, canEditOrder } from "@/lib/permissions";
 import type { Employee, OrderLine, ServiceItem } from "@/lib/types";
@@ -224,6 +224,7 @@ function NewOrderForm() {
         const smsDate = serviceDate;
         const smsItems = selectedLines.map((row) => `${row.service.name} ${row.quantity}`).join("\n");
         void (async () => {
+          let submitted = false;
           try {
             // رقم الطلب يُمنح من الخادم عند المزامنة: نحاول جلبه قبل إرسال الرسالة،
             // وإلا نستخدم رقمًا مؤقتًا بدل أن يظهر الحقل فارغًا في نص الرسالة.
@@ -232,19 +233,35 @@ function NewOrderForm() {
               await flush();
               reference = getOrder(orderUuid)?.reference || "";
             }
+            // التأكيد يظهر فور تسليم الرسالة لنظام Android، ولا ننتظر تأكيد الشبكة
+            // الذي قد يتأخر دقائق على CDMA. إن رفضت الشبكة الرسالة لاحقًا يظهر تنبيه بذلك.
             const noticeError = await sendOrderNotice("created", {
               employeeName: smsEmployeeName,
               phone: smsPhone,
               reference: reference || `مؤقت ${orderUuid.slice(0, 6)}`,
               date: smsDate,
               items: smsItems,
+              onSubmitted: () => {
+                submitted = true;
+                toast(`أُرسلت رسالة SMS إلى ${smsEmployeeName}.`, "success");
+              },
             });
-            if (noticeError) toast(`حُفظ الطلب، لكن لم تُرسل رسالة SMS: ${noticeError}`, "info");
-            else toast(`أُرسلت رسالة SMS إلى ${smsEmployeeName}.`, "success");
+            if (noticeError) {
+              if (!submitted) {
+                toast(`حُفظ الطلب، لكن لم تُرسل رسالة SMS: ${noticeError}`, "info");
+              } else if (isSmsTimeoutError(noticeError)) {
+                toast(`تأخّر تأكيد الشبكة لرسالة SMS إلى ${smsEmployeeName}؛ راجع الرسائل المُرسلة.`, "info");
+              } else {
+                toast(`تعذّر إرسال رسالة SMS إلى ${smsEmployeeName}: ${noticeError}`, "error");
+              }
+            }
           } catch (error) {
+            const detail = error instanceof Error ? error.message : "خطأ غير متوقع";
             toast(
-              `حُفظ الطلب، لكن لم تُرسل رسالة SMS: ${error instanceof Error ? error.message : "خطأ غير متوقع"}`,
-              "info",
+              submitted
+                ? `تعذّر إرسال رسالة SMS إلى ${smsEmployeeName}: ${detail}`
+                : `حُفظ الطلب، لكن لم تُرسل رسالة SMS: ${detail}`,
+              submitted ? "error" : "info",
             );
           }
         })();
