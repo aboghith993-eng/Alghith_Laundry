@@ -213,23 +213,41 @@ function NewOrderForm() {
         setError(result.error || "تعذر حفظ الطلب.");
         return;
       }
-      // رسالة الطلب تُرسل مباشرة من جهاز المتعهد إلى جوال الموظف (تعمل دون إنترنت).
+      // رسالة الطلب تُرسل في الخلفية من جهاز المتعهد إلى جوال الموظف (تعمل دون إنترنت).
+      // لا ننتظر نتيجة الشبكة قبل الانتقال لصفحة الطلب: شبكات CDMA قد تؤخر الجزء الثاني
+      // من الرسالة العربية الطويلة نحو دقيقتين، والرسالة تصل فعليًا رغم ذلك.
       if (!editing) {
-        // رقم الطلب يُمنح من الخادم عند المزامنة: نحاول جلبه قبل إرسال الرسالة،
-        // وإلا نستخدم رقمًا مؤقتًا بدل أن يظهر الحقل فارغًا في نص الرسالة.
-        let reference = result.order.reference || "";
-        if (!reference && online) {
-          await flush();
-          reference = getOrder(result.order.client_uuid)?.reference || "";
-        }
-        const noticeError = await sendOrderNotice("created", {
-          employeeName: employee.name,
-          phone: (employeePhone.trim() || employee.phone || "").trim(),
-          reference: reference || `مؤقت ${result.order.client_uuid.slice(0, 6)}`,
-          date: serviceDate,
-          items: selectedLines.map((row) => `${row.service.name} ${row.quantity}`).join("\n"),
-        });
-        if (noticeError) toast(`حُفظ الطلب، لكن لم تُرسل رسالة SMS: ${noticeError}`, "info");
+        const orderUuid = result.order.client_uuid;
+        const knownReference = result.order.reference || "";
+        const smsEmployeeName = employee.name;
+        const smsPhone = (employeePhone.trim() || employee.phone || "").trim();
+        const smsDate = serviceDate;
+        const smsItems = selectedLines.map((row) => `${row.service.name} ${row.quantity}`).join("\n");
+        void (async () => {
+          try {
+            // رقم الطلب يُمنح من الخادم عند المزامنة: نحاول جلبه قبل إرسال الرسالة،
+            // وإلا نستخدم رقمًا مؤقتًا بدل أن يظهر الحقل فارغًا في نص الرسالة.
+            let reference = knownReference;
+            if (!reference && online) {
+              await flush();
+              reference = getOrder(orderUuid)?.reference || "";
+            }
+            const noticeError = await sendOrderNotice("created", {
+              employeeName: smsEmployeeName,
+              phone: smsPhone,
+              reference: reference || `مؤقت ${orderUuid.slice(0, 6)}`,
+              date: smsDate,
+              items: smsItems,
+            });
+            if (noticeError) toast(`حُفظ الطلب، لكن لم تُرسل رسالة SMS: ${noticeError}`, "info");
+            else toast(`أُرسلت رسالة SMS إلى ${smsEmployeeName}.`, "success");
+          } catch (error) {
+            toast(
+              `حُفظ الطلب، لكن لم تُرسل رسالة SMS: ${error instanceof Error ? error.message : "خطأ غير متوقع"}`,
+              "info",
+            );
+          }
+        })();
       }
       let successMessage: string;
       if (editing) {

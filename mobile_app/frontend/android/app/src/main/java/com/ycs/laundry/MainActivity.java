@@ -63,6 +63,9 @@ public class MainActivity extends BridgeActivity {
     private static final int CONTACTS_PERMISSION_REQUEST = 1045;
     private static final int CONTACT_PICK_REQUEST = 1046;
     private static final String SMS_SENT_ACTION = "com.ycs.laundry.SMS_SENT";
+    // شبكات CDMA قد تؤخر الجزء الثاني من الرسالة العربية الطويلة نحو دقيقتين أو أكثر،
+    // لذلك ننتظر 5 دقائق قبل إعلان انتهاء المهلة (بدلاً من 90 ثانية).
+    private static final long SMS_RESULT_TIMEOUT_MS = 300_000L;
     private static final Map<Integer, SmsRequest> SMS_REQUESTS = new ConcurrentHashMap<>();
     private static final AtomicInteger SMS_SEQ = new AtomicInteger(1000);
     private WebView appWebView;
@@ -74,6 +77,7 @@ public class MainActivity extends BridgeActivity {
         int remaining;
         boolean failed;
         boolean done;
+        int[] codes;
     }
 
     @Override
@@ -223,6 +227,7 @@ public class MainActivity extends BridgeActivity {
                     if (resultCode != RESULT_OK) request.failed = true;
                     if (request.remaining <= 0) {
                         request.done = true;
+                        releaseSmsRequest(request);
                         dispatchSmsResult(
                             request.requestId,
                             request.failed
@@ -250,11 +255,20 @@ public class MainActivity extends BridgeActivity {
         return PendingIntent.getBroadcast(this, requestCode, intent, flags);
     }
 
+    /** إزالة طلب من الخريطة بعد اكتماله أو انتهاء مهلته حتى لا تتراكم الطلبات القديمة. */
+    private void releaseSmsRequest(SmsRequest request) {
+        if (request == null || request.codes == null) return;
+        for (int code : request.codes) {
+            SMS_REQUESTS.remove(code);
+        }
+    }
+
     /** يرسل الرسالة من الشريحة المحددة (subscriptionId) ويبلغ الواجهة بالنتيجة فعلياً. */
     private void sendSmsNative(final String phone, final String message, final int subscriptionId, final String requestId) {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                SmsRequest request = null;
                 try {
                     ensureSmsReceiver();
                     SmsManager manager = subscriptionId > 0
@@ -262,28 +276,38 @@ public class MainActivity extends BridgeActivity {
                             : SmsManager.getDefault();
                     ArrayList<String> parts = manager.divideMessage(message);
                     Log.i("LaundrySms", "sending to=" + phone + " parts=" + parts.size() + " sub=" + subscriptionId);
-                    ArrayList<PendingIntent> sentIntents = new ArrayList<>();
-                    SmsRequest request = new SmsRequest();
+                    int count = parts.size();
+                    if (count < 1) {
+                        dispatchSmsResult(requestId, "نص الرسالة فارغ");
+                        return;
+                    }
+                    request = new SmsRequest();
                     request.requestId = requestId;
-                    request.remaining = parts.size();
-                    int first = SMS_SEQ.getAndAdd(parts.size());
-                    for (int index = 0; index < parts.size(); index++) {
+                    request.remaining = count;
+                    request.codes = new int[count];
+                    int first = SMS_SEQ.getAndAdd(count);
+                    ArrayList<PendingIntent> sentIntents = new ArrayList<>();
+                    for (int index = 0; index < count; index++) {
                         int code = first + index;
+                        request.codes[index] = code;
                         SMS_REQUESTS.put(code, request);
                         sentIntents.add(sentIntent(code));
                     }
                     manager.sendMultipartTextMessage(phone, null, parts, sentIntents, null);
+                    final SmsRequest pending = request;
                     new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
                         @Override
                         public void run() {
-                            synchronized (request) {
-                                if (request.done) return;
-                                request.done = true;
-                                dispatchSmsResult(request.requestId, "لم تصل نتيجة الإرسال من الشبكة.");
+                            synchronized (pending) {
+                                if (pending.done) return;
+                                pending.done = true;
+                                releaseSmsRequest(pending);
+                                dispatchSmsResult(pending.requestId, "لم تصل نتيجة الإرسال من الشبكة خلال المهلة.");
                             }
                         }
-                    }, 90000);
+                    }, SMS_RESULT_TIMEOUT_MS);
                 } catch (Throwable t) {
+                    releaseSmsRequest(request);
                     dispatchSmsResult(requestId, t.getMessage() == null ? "تعذر إرسال الرسالة" : t.getMessage());
                 }
             }

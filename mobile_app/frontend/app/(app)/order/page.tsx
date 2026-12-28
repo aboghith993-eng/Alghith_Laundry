@@ -161,28 +161,46 @@ function OrderDetail() {
         setError(result.error || "تعذر تسجيل التسليم.");
         return;
       }
-      // رسالة التسليم تُرسل مباشرة من جهاز المتعهد إلى جوال الموظف (تعمل دون إنترنت).
+      // رسالة التسليم تُرسل في الخلفية من جهاز المتعهد إلى جوال الموظف (تعمل دون إنترنت).
+      // لا ننتظر نتيجة الشبكة قبل إغلاق نافذة التسليم: شبكات CDMA قد تؤخر الجزء الثاني
+      // من الرسالة العربية الطويلة نحو دقيقتين، والرسالة تصل فعليًا رغم ذلك.
       const employee = (snapshot?.employees || []).find(
         (item) => item.employee_code === currentOrder.employee_code,
       );
-      const noticeError = await sendOrderNotice("delivered", {
-        employeeName: employee?.name || currentOrder.person_name || "",
-        phone: (employee?.phone || "").trim(),
-        reference: currentOrder.reference || "",
-        date: currentOrder.service_date || todayIso(),
-        items: payload
-          .map((piece) => {
-            const line = Object.values(currentOrder.items).find(
-              (item) =>
-                Number(item.item_id || 0) === Number(piece.id) ||
-                Number(item.service_item_id || 0) === Number(piece.id),
-            );
-            return `${line?.item_name || `صنف ${piece.id}`} ${piece.quantity}`;
-          })
-          .join("\n"),
-        receiver: receiverKind === "other" ? receiverName.trim() : "",
-      });
-      if (noticeError) toast(`سُجّل التسليم، لكن لم تُرسل رسالة SMS: ${noticeError}`, "info");
+      const smsEmployeeName = employee?.name || currentOrder.person_name || "";
+      const smsPhone = (employee?.phone || "").trim();
+      const smsReference = currentOrder.reference || "";
+      const smsDate = currentOrder.service_date || todayIso();
+      const smsItems = payload
+        .map((piece) => {
+          const line = Object.values(currentOrder.items).find(
+            (item) =>
+              Number(item.item_id || 0) === Number(piece.id) ||
+              Number(item.service_item_id || 0) === Number(piece.id),
+          );
+          return `${line?.item_name || `صنف ${piece.id}`} ${piece.quantity}`;
+        })
+        .join("\n");
+      const smsReceiver = receiverKind === "other" ? receiverName.trim() : "";
+      void (async () => {
+        try {
+          const noticeError = await sendOrderNotice("delivered", {
+            employeeName: smsEmployeeName,
+            phone: smsPhone,
+            reference: smsReference,
+            date: smsDate,
+            items: smsItems,
+            receiver: smsReceiver,
+          });
+          if (noticeError) toast(`سُجّل التسليم، لكن لم تُرسل رسالة SMS: ${noticeError}`, "info");
+          else toast(`أُرسلت رسالة SMS إلى ${smsEmployeeName}.`, "success");
+        } catch (error) {
+          toast(
+            `سُجّل التسليم، لكن لم تُرسل رسالة SMS: ${error instanceof Error ? error.message : "خطأ غير متوقع"}`,
+            "info",
+          );
+        }
+      })();
       toast(
         online
           ? "تم تسجيل التسليم — تجري المزامنة."
