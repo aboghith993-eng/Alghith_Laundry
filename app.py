@@ -1309,15 +1309,22 @@ def queue_approval_sms(db: Any, order_ids: list[int], company_id: int) -> int:
         """,
         (company_id, *order_ids),
     ).fetchall()
-    queued = 0
+    # فحص التكرار والدرج دفعتين بدل استعلامين لكل طلب: الاعتماد الكلي قد يشمل
+    # مئات الطلبات، والاستعلام لكل طلب يستهلك عشرات الثواني على الشبكة البعيدة.
+    order_ids = [int(row["order_id"]) for row in rows]
+    existing_ids: set[int] = set()
+    for start in range(0, len(order_ids), 200):
+        chunk = order_ids[start : start + 200]
+        marks_in = ",".join("?" for _ in chunk)
+        for existing in db.execute(
+            f"SELECT order_id FROM sms_outbox WHERE company_id=? AND order_id IN ({marks_in})",
+            (company_id, *chunk),
+        ).fetchall():
+            existing_ids.add(int(existing["order_id"]))
+    to_insert: list[tuple[Any, ...]] = []
     for row in rows:
         phone = str(row["phone"] or "").replace(" ", "").strip()
-        if not phone:
-            continue
-        if db.execute(
-            "SELECT id FROM sms_outbox WHERE company_id=? AND order_id=?",
-            (company_id, row["order_id"]),
-        ).fetchone():
+        if not phone or int(row["order_id"]) in existing_ids:
             continue
         values = {
             "employee": str(row["employee_name"] or "").strip() or "الموظف",
@@ -1329,12 +1336,21 @@ def queue_approval_sms(db: Any, order_ids: list[int], company_id: int) -> int:
             message = template.format(**values)
         except (KeyError, IndexError, ValueError):
             message = template
-        db.execute(
-            "INSERT INTO sms_outbox(company_id,order_id,phone,message,sim_slot) VALUES(?,?,?,?,?)",
-            (company_id, row["order_id"], phone, message, normalize_sim_slot(row["sim_slot"])),
+        to_insert.append(
+            (
+                company_id,
+                int(row["order_id"]),
+                phone,
+                message,
+                normalize_sim_slot(row["sim_slot"]),
+            )
         )
-        queued += 1
-    return queued
+    if to_insert:
+        db.executemany(
+            "INSERT INTO sms_outbox(company_id,order_id,phone,message,sim_slot) VALUES(?,?,?,?,?)",
+            to_insert,
+        )
+    return len(to_insert)
 
 
 def employee_item_summary(order_ids: list[int], group_by: str = "employee") -> dict[str, Any]:

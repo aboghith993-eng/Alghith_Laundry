@@ -1502,6 +1502,62 @@ export function confirmOrder(
   return { ok: true };
 }
 
+/**
+ * اعتماد كلي: اعتماد مجموعة طلبات دفعة واحدة محلياً ثم مزامنتها للخادم
+ * في طلب واحد عبر /api/orders/confirm-batch (تعمل دون اتصال أيضاً).
+ * يشمل فقط الطلبات المزامنة سابقاً (لها server_id) الباقية بانتظار التأكيد
+ * ومكتملة التسليم؛ بقية الطلبات تُتجاوز بأمان وتُعاد في skipped.
+ */
+export function bulkConfirmOrders(uuids: string[]): {
+  ok: boolean;
+  approved: number;
+  skipped: number;
+  error?: string;
+} {
+  const wanted = new Set(uuids);
+  const stamp = nowIso();
+  let approved = 0;
+  let skipped = 0;
+  for (const order of state.orders) {
+    if (!wanted.has(order.client_uuid)) continue;
+    if (
+      !order.server_id ||
+      order.status !== "pending" ||
+      order.fulfillment_status !== "delivered"
+    ) {
+      skipped += 1;
+      continue;
+    }
+    order.status = "approved";
+    order.confirmed_at = stamp;
+    state.ops = state.ops.filter(
+      (o) => !(o.client_uuid === order.client_uuid && o.type === "confirm"),
+    );
+    state.ops.push({
+      id: uuid(),
+      type: "confirm",
+      client_uuid: order.client_uuid,
+      order_id: order.server_id,
+      payload: { decision: "approved", rejection_reason: "" },
+      created_at: stamp,
+    });
+    approved += 1;
+  }
+  if (!approved) {
+    return {
+      ok: false,
+      approved: 0,
+      skipped,
+      error: "لا توجد طلبات مؤهلة للاعتماد (يجب أن تكون بانتظار التأكيد ومكتملة التسليم وتمت مزامنتها).",
+    };
+  }
+  persistOrders();
+  persistOps();
+  notify();
+  void flush();
+  return { ok: true, approved, skipped };
+}
+
 /* ---------------------------------------------------------------------------
    المزامنة
    --------------------------------------------------------------------------- */
@@ -1607,9 +1663,12 @@ async function flushOps(): Promise<{ applied: number; failed: number }> {
   if (!state.ops.length) return { applied: 0, failed: 0 };
   let applied = 0;
   let failed = 0;
-  const keep: Operation[] = [];
+  // نُبقي أي عملية جديدة تُضاف أثناء انتظار الشبكة (مثل الاعتماد الكلي) بدل فقدانها.
+  const doneIds = new Set<string>();
+  const pendingOps = [...state.ops];
 
-  for (const op of state.ops) {
+  for (const op of pendingOps) {
+    if (op.type === "confirm") continue; // تُرسل دفعة واحدة في نهاية الدالة
     const order = getOrder(op.client_uuid);
     const orderId = Number(op.order_id || order?.server_id || 0);
 
@@ -1620,12 +1679,15 @@ async function flushOps(): Promise<{ applied: number; failed: number }> {
         const create = buildCreatePayload(order);
         if (idx >= 0) state.queue[idx] = create;
         else state.queue.push(create);
+        doneIds.add(op.id);
         continue;
       }
-      if (op.type === "delete") continue;
+      if (op.type === "delete") {
+        doneIds.add(op.id);
+        continue;
+      }
       op.attempts = (op.attempts || 0) + 1;
       op.last_error = "بانتظار مزامنة إنشاء الطلب.";
-      keep.push(op);
       failed += 1;
       continue;
     }
@@ -1636,11 +1698,11 @@ async function flushOps(): Promise<{ applied: number; failed: number }> {
         if (ok) {
           state.orders = state.orders.filter((o) => o.client_uuid !== op.client_uuid);
           persistOrders();
+          doneIds.add(op.id);
           applied += 1;
         } else {
           op.attempts = (op.attempts || 0) + 1;
           op.last_error = "تعذر حذف الطلب على الخادم.";
-          keep.push(op);
           failed += 1;
         }
         continue;
@@ -1660,6 +1722,7 @@ async function flushOps(): Promise<{ applied: number; failed: number }> {
                 order.sync_state = "created";
               }
               persistOrders();
+              doneIds.add(op.id);
               applied += 1;
               continue;
             }
@@ -1683,6 +1746,7 @@ async function flushOps(): Promise<{ applied: number; failed: number }> {
             order.subtotal = itemsSubtotal(order.items);
           }
           persistOrders();
+          doneIds.add(op.id);
           applied += 1;
         } else {
           op.attempts = (op.attempts || 0) + 1;
@@ -1690,7 +1754,6 @@ async function flushOps(): Promise<{ applied: number; failed: number }> {
             (res.data as { error?: string } | null)?.error ||
             res.error ||
             `تعذر حفظ التعديل (${res.status}).`;
-          keep.push(op);
           failed += 1;
         }
         continue;
@@ -1718,7 +1781,6 @@ async function flushOps(): Promise<{ applied: number; failed: number }> {
           if (!mapped.length) {
             op.attempts = (op.attempts || 0) + 1;
             op.last_error = "بانتظار ربط بنود الطلب بالخادم.";
-            keep.push(op);
             failed += 1;
             continue;
           }
@@ -1749,6 +1811,7 @@ async function flushOps(): Promise<{ applied: number; failed: number }> {
             }
             persistOrders();
           }
+          doneIds.add(op.id);
           applied += 1;
         } else {
           op.attempts = (op.attempts || 0) + 1;
@@ -1756,26 +1819,51 @@ async function flushOps(): Promise<{ applied: number; failed: number }> {
             (res.data as { error?: string } | null)?.error ||
             res.error ||
             `تعذر تسجيل التسليم (${res.status}).`;
-          keep.push(op);
           failed += 1;
         }
         continue;
       }
+    } catch (err) {
+      op.attempts = (op.attempts || 0) + 1;
+      op.last_error = err instanceof Error ? err.message : "خطأ غير متوقع.";
+      failed += 1;
+    }
+  }
 
-      // confirm
+  // الاعتماد: تُرسل كل طلبات الاعتماد ("approved") دفعة واحدة عبر confirm-batch
+  // بدل طلب منفصل لكل طلب (كان 165 طلباً يعني 165 رحلة شبكة). الرفض يبقى فردياً
+  // لأن لكل طلب سببه الخاص.
+  const confirmOps = pendingOps.filter((op) => op.type === "confirm");
+  const approvedOps: Array<{ op: Operation; orderId: number }> = [];
+  for (const op of confirmOps) {
+    const decision = String(op.payload.decision || "");
+    const order = getOrder(op.client_uuid);
+    const orderId = Number(op.order_id || order?.server_id || 0);
+    if (!orderId) {
+      op.attempts = (op.attempts || 0) + 1;
+      op.last_error = "بانتظار مزامنة إنشاء الطلب.";
+      failed += 1;
+      continue;
+    }
+    if (decision === "approved") {
+      approvedOps.push({ op, orderId });
+      continue;
+    }
+    try {
       const res = await apiRequest<{ ok: boolean; error?: string }>(
         `/api/orders/${orderId}/confirm`,
         { method: "POST", body: op.payload },
       );
       if (res.ok) {
         if (order) {
-          order.status = String(op.payload.decision || "approved");
+          order.status = decision || "approved";
           order.confirmed_at = nowIso();
           if (op.payload.rejection_reason) {
             order.rejection_reason = String(op.payload.rejection_reason);
           }
           persistOrders();
         }
+        doneIds.add(op.id);
         applied += 1;
       } else {
         op.attempts = (op.attempts || 0) + 1;
@@ -1783,18 +1871,60 @@ async function flushOps(): Promise<{ applied: number; failed: number }> {
           (res.data as { error?: string } | null)?.error ||
           res.error ||
           `تعذر تنفيذ الإجراء (${res.status}).`;
-        keep.push(op);
         failed += 1;
       }
     } catch (err) {
       op.attempts = (op.attempts || 0) + 1;
       op.last_error = err instanceof Error ? err.message : "خطأ غير متوقع.";
-      keep.push(op);
       failed += 1;
     }
   }
+  const batchSize = 400;
+  for (let start = 0; start < approvedOps.length; start += batchSize) {
+    const chunk = approvedOps.slice(start, start + batchSize);
+    try {
+      const res = await apiRequest<{ ok: boolean; count?: number; error?: string }>(
+        "/api/orders/confirm-batch",
+        {
+          method: "POST",
+          body: { decision: "approved", order_ids: chunk.map((item) => item.orderId) },
+        },
+      );
+      if (res.ok) {
+        let changed = false;
+        for (const item of chunk) {
+          const order = getOrder(item.op.client_uuid);
+          if (order) {
+            order.status = "approved";
+            order.confirmed_at = order.confirmed_at || nowIso();
+            changed = true;
+          }
+          doneIds.add(item.op.id);
+        }
+        if (changed) persistOrders();
+        applied += chunk.length;
+      } else {
+        const message =
+          (res.data as { error?: string } | null)?.error ||
+          res.error ||
+          `تعذر اعتماد الطلبات (${res.status}).`;
+        for (const item of chunk) {
+          item.op.attempts = (item.op.attempts || 0) + 1;
+          item.op.last_error = message;
+          failed += 1;
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "خطأ غير متوقع.";
+      for (const item of chunk) {
+        item.op.attempts = (item.op.attempts || 0) + 1;
+        item.op.last_error = message;
+        failed += 1;
+      }
+    }
+  }
 
-  state.ops = keep;
+  if (doneIds.size) state.ops = state.ops.filter((op) => !doneIds.has(op.id));
   persistOps();
   return { applied, failed };
 }

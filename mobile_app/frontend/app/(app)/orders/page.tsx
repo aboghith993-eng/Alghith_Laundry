@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   CalendarDays,
+  CheckCheck,
   ClipboardList,
   Download,
   FileSpreadsheet,
@@ -16,6 +17,7 @@ import {
   Badge,
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
   Field,
   PageHead,
@@ -25,18 +27,18 @@ import {
 } from "@/components/ui";
 import OrderCard from "@/components/OrderCard";
 import { useApp } from "@/lib/store";
-import { currency } from "@/lib/offlineStore";
+import { bulkConfirmOrders, currency } from "@/lib/offlineStore";
 import { money } from "@/lib/format";
 import { daysAgoIso, filterOrders, orderStats } from "@/lib/report";
 import { fulfillmentBadge, orderPieces, orderStatusBadge, orderTitle } from "@/lib/orderDisplay";
-import { canCreateOrder } from "@/lib/permissions";
+import { canConfirm, canCreateOrder } from "@/lib/permissions";
 import { downloadTable, printReportSections, type ReportSection } from "@/lib/export";
 import { todayIso, toIso } from "@/lib/shift";
 import { TablePager } from "@/components/TablePager";
 import { DEFAULT_PAGE_SIZE, paginate } from "@/lib/pagination";
 
 export default function OrdersPage() {
-  const { session, orders, online, syncing, syncNow } = useApp();
+  const { session, orders, online, syncing, syncNow, toast } = useApp();
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("all");
   const [fulfillment, setFulfillment] = useState("all");
@@ -44,6 +46,9 @@ export default function OrdersPage() {
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
   const [size, setSize] = useState<number>(DEFAULT_PAGE_SIZE);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkError, setBulkError] = useState("");
 
   const filtered = useMemo(
     () => filterOrders(orders, { q, status, fulfillment, from, to }),
@@ -51,6 +56,42 @@ export default function OrdersPage() {
   );
   const paged = useMemo(() => paginate(filtered, page, size), [filtered, page, size]);
   const stats = useMemo(() => orderStats(filtered), [filtered]);
+  // الطلبات الجاهزة للاعتماد الكلي: بانتظار التأكيد، مكتملة التسليم، ومُزامنة مع الخادم.
+  const reviewable = useMemo(
+    () =>
+      filtered.filter(
+        (order) =>
+          order.status === "pending" &&
+          order.fulfillment_status === "delivered" &&
+          Boolean(order.server_id),
+      ),
+    [filtered],
+  );
+  const filtersActive = Boolean(
+    q.trim() || status !== "all" || fulfillment !== "all" || from || to,
+  );
+
+  async function submitBulkApprove() {
+    setBulkBusy(true);
+    setBulkError("");
+    try {
+      const result = bulkConfirmOrders(reviewable.map((order) => order.client_uuid));
+      if (!result.ok) {
+        setBulkError(result.error || "تعذر اعتماد الطلبات.");
+        return;
+      }
+      setBulkOpen(false);
+      const extra = result.skipped ? ` (تُجاوز ${result.skipped} طلباً غير مؤهل)` : "";
+      toast(
+        online
+          ? `تم اعتماد ${result.approved} طلباً${extra} وجارٍ إرسالها للخادم دفعة واحدة.`
+          : `تم اعتماد ${result.approved} طلباً${extra} محلياً وستُرسل دفعة واحدة عند عودة الاتصال.`,
+        "success",
+      );
+    } finally {
+      setBulkBusy(false);
+    }
+  }
 
   function applyPeriod(days: number | "all") {
     if (days === "all") {
@@ -144,6 +185,19 @@ export default function OrdersPage() {
         subtitle={`${orders.length} طلباً محفوظاً — ${filtered.length} مطابقاً للتصفية`}
         actions={
           <>
+            {canConfirm(session) && (
+              <Button
+                size="sm"
+                icon={CheckCheck}
+                disabled={!reviewable.length}
+                onClick={() => {
+                  setBulkError("");
+                  setBulkOpen(true);
+                }}
+              >
+                اعتماد الكل ({reviewable.length})
+              </Button>
+            )}
             <Button size="sm" variant="outline" icon={Download} onClick={exportExcel} disabled={!filtered.length}>
               Excel
             </Button>
@@ -222,7 +276,27 @@ export default function OrdersPage() {
           <Badge tone="good">{stats.approved} معتمد</Badge>
           <Badge tone="bad">{stats.rejected} ملغى</Badge>
           <Badge tone="muted">{stats.fullyDelivered} مكتمل التسليم</Badge>
+          {canConfirm(session) && reviewable.length > 0 && (
+            <Badge tone="info">{reviewable.length} جاهز للاعتماد</Badge>
+          )}
         </div>
+        {canConfirm(session) && reviewable.length > 0 && (
+          <div className="row" style={{ marginTop: 10, gap: 8 }}>
+            <Button
+              size="sm"
+              icon={CheckCheck}
+              onClick={() => {
+                setBulkError("");
+                setBulkOpen(true);
+              }}
+            >
+              اعتماد كلي للطلبات ({reviewable.length})
+            </Button>
+            <span className="muted tiny">
+              يعتمد كل الطلبات المعروضة المكتملة التسليم دفعة واحدة (يعمل دون اتصال ويُزامن تلقائياً).
+            </span>
+          </div>
+        )}
       </Card>
 
       {filtered.length === 0 ? (
@@ -266,6 +340,31 @@ export default function OrdersPage() {
           />
         </>
       )}
+
+      <ConfirmDialog
+        open={bulkOpen}
+        title="اعتماد كلي للطلبات"
+        message={`سيتم اعتماد ${reviewable.length} طلباً دفعة واحدة${
+          filtersActive ? " ضمن التصفية الحالية" : ""
+        } (بانتظار التأكيد ومكتملة التسليم). لا يمكن التراجع بعد الاعتماد.`}
+        confirmLabel={`اعتماد ${reviewable.length} طلباً`}
+        busy={bulkBusy}
+        onConfirm={() => void submitBulkApprove()}
+        onClose={() => {
+          if (!bulkBusy) setBulkOpen(false);
+        }}
+      >
+        {!online && (
+          <div className="alert alert-info" style={{ marginTop: 10 }}>
+            لا يوجد اتصال الآن: سيُحفظ الاعتماد محلياً ويُزامن دفعة واحدة عند عودة الاتصال.
+          </div>
+        )}
+        {bulkError && (
+          <div className="alert alert-error" style={{ marginTop: 10 }}>
+            {bulkError}
+          </div>
+        )}
+      </ConfirmDialog>
 
       {canCreateOrder(session) && (
         <Link href="/new" className="fab">
