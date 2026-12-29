@@ -386,11 +386,23 @@ async function rawRequest<T = unknown>(
     } catch {
       data = text;
     }
+    let error: string | undefined;
+    if (!res.ok) {
+      const payloadError =
+        data && typeof data === "object" && typeof (data as { error?: unknown }).error === "string"
+          ? String((data as { error?: unknown }).error)
+          : "";
+      if (payloadError) error = payloadError;
+      else if (res.status >= 500) error = `خطأ داخلي في الخادم (${res.status}). حاول لاحقاً.`;
+      else if (res.status === 404) error = "العنوان المطلوب غير موجود على الخادم (404).";
+      else error = `فشل الطلب (${res.status}).`;
+    }
     return {
       status: res.status,
       ok: res.ok,
       data: data as T,
       code: res.ok ? "ok" : `http_${res.status}`,
+      ...(error ? { error } : {}),
     };
   } catch (err) {
     const aborted = err instanceof Error && err.name === "AbortError";
@@ -1038,14 +1050,17 @@ export async function refreshSnapshot(options: { force?: boolean } = {}): Promis
       if (known === version) return { ok: true, skipped: true };
     }
   }
-  const res = await apiRequest<Snapshot>("/api/mobile/snapshot");
+  const res = await apiRequest<Snapshot>("/api/mobile/snapshot", { timeoutMs: 120000 });
   if (res.ok && res.data && Array.isArray(res.data.employees)) {
     // لا نطمس أرقام الهواتف المحفوظة محلياً والتي لم تُزامَن مع الخادم بعد.
     applyPendingEmployeePhones(res.data.employees);
-    state.snapshot = res.data;
-    save(KEY_SNAPSHOT, res.data);
+    // لا نكرر الطلبات داخل اللقطة المحفوظة (الطلبات في مفتاحها المستقل) حتى لا
+    // يستهلك التخزين حجماً كبيراً ويفشل حفظ الطلبات الجديدة بصمت.
+    const { orders: snapshotOrders, ...snapshotRest } = res.data;
+    state.snapshot = { ...snapshotRest, employees: res.data.employees };
+    save(KEY_SNAPSHOT, state.snapshot);
     mergeServicesFromSnapshot(res.data.service_items || []);
-    if (Array.isArray(res.data.orders)) mergeServerOrders(res.data.orders);
+    if (Array.isArray(snapshotOrders)) mergeServerOrders(snapshotOrders);
     // نحفظ البصمة بعد التنزيل حتى لا يُعاد تنزيل نفس البيانات في المزامنة القادمة.
     const version = await fetchSnapshotVersion();
     if (version) save(KEY_SNAPSHOT_VERSION, version);
@@ -1074,6 +1089,7 @@ export async function fetchServerOrders(params: {
   query.set("limit", String(params.limit || 500));
   const res = await apiRequest<{ ok: boolean; orders: ServerOrder[] }>(
     `/api/orders?${query.toString()}`,
+    { timeoutMs: 90000 },
   );
   if (res.ok && res.data && Array.isArray(res.data.orders)) {
     mergeServerOrders(res.data.orders);
@@ -1887,6 +1903,17 @@ export async function syncEverything(): Promise<{
     };
     if (!snapshot.ok && snapshot.error) state.lastError = snapshot.error;
     else if (history.error) state.lastError = history.error;
+  } catch (err) {
+    // أي استثناء غير متوقع كان يُبتلع سابقاً فتبدو المزامنة ناجحة بلا تحديث.
+    const message = err instanceof Error && err.message ? err.message : "تعذر إكمال المزامنة.";
+    state.lastError = message;
+    result = {
+      snapshot: { ok: false, error: message },
+      orders: { pushed: 0, failed: 0 },
+      actions: { applied: 0, failed: 0 },
+      phones: { applied: 0, failed: 0 },
+      history: { ok: false, error: message },
+    };
   } finally {
     state.syncing = false;
     state.lastSync = nowIso();
@@ -1908,6 +1935,8 @@ export async function flush(): Promise<void> {
     await flushOps();
     // تحديث السجلات بعد الإنشاء لتحميل معرّفات البنود اللازمة للتسليم الجزئي.
     if (creates.pushed > 0) await fetchServerOrders({ limit: 100 });
+  } catch (err) {
+    state.lastError = err instanceof Error && err.message ? err.message : "تعذر إكمال المزامنة.";
   } finally {
     state.syncing = false;
     state.lastSync = nowIso();

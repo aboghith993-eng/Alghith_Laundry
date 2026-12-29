@@ -146,6 +146,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!silent) {
         if (!result.snapshot.ok && result.snapshot.error) {
           toast(result.snapshot.error, "error");
+        } else if (!result.history.ok && result.history.error) {
+          toast(result.history.error, "error");
         } else if (pendingAfter > 0) {
           toast(
             `تمت المزامنة — بقي ${pendingAfter} إجراء بانتظار الإرسال. راجع الإشعارات لمعرفة التفاصيل.`,

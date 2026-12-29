@@ -246,9 +246,14 @@ def api_company_required(view: Callable[..., Any]) -> Callable[..., Any]:
                 ).fetchone()
             if not company:
                 return _json_error("لا توجد شركة نشطة في النظام.", 400)
+            from app import set_company_scope
+
             g.api_user = dict(user)
             g.api_user["company_id"] = int(company["id"])
             g.api_company = company
+            # _scope_api_company جعل النطاق None للمدير العام؛ نضبطه على الشركة المختارة
+            # حتى تعمل الاستعلامات التي تستدعي require_company_id (مثل البنود والتقارير).
+            set_company_scope(int(company["id"]))
         return view(*args, **kwargs)
 
     return wrapped
@@ -497,6 +502,15 @@ def _order_receipts(db: Any, order_id: int) -> list[dict[str, Any]]:
     return receipts
 
 
+def _finalize_order_dict(data: dict[str, Any]) -> dict[str, Any]:
+    for key, value in list(data.items()):
+        if isinstance(value, datetime):
+            data[key] = value.isoformat(timespec="seconds")
+        elif isinstance(value, date):
+            data[key] = value.isoformat()
+    return data
+
+
 def _order_payload(row: Any, with_receipts: bool = True) -> dict[str, Any]:
     from app import order_items
 
@@ -508,12 +522,38 @@ def _order_payload(row: Any, with_receipts: bool = True) -> dict[str, Any]:
         data["receipts"] = _order_receipts(get_db(), row["id"])
     else:
         data["receipts"] = []
-    for key, value in list(data.items()):
-        if isinstance(value, datetime):
-            data[key] = value.isoformat(timespec="seconds")
-        elif isinstance(value, date):
-            data[key] = value.isoformat()
-    return data
+    return _finalize_order_dict(data)
+
+
+def _orders_payload_bulk(rows: list[Any], include_receipts: bool = False) -> list[dict[str, Any]]:
+    """بناء حمولة عدة طلبات بعدد ثابت من الاستعلامات بدل استعلام لكل طلب.
+
+    استدعاء `_order_payload` لكل صف ينفذ استعلاماً مستقلاً لبنود كل طلب
+    (475 طلباً = 475 استعلاماً) ويجعل القائمة تستغرق عشرات الثواني على الشبكة
+    البعيدة. هنا تُجلب البنود دفعة واحدة لكل 90 طلباً وتُبنى الحمولة في الذاكرة،
+    وتبقى الإيصالات فارغة في القوائم واللقطة (تُجلب في تفاصيل الطلب فقط).
+    """
+    from app import order_items_bulk
+
+    if not rows:
+        return []
+    ids = [int(row["id"]) for row in rows]
+    items_by_order: dict[int, list[dict[str, Any]]] = {}
+    chunk_size = 90
+    for start in range(0, len(ids), chunk_size):
+        chunk = ids[start : start + chunk_size]
+        for order_id, items in order_items_bulk(chunk).items():
+            items_by_order[int(order_id)] = _rows_to_dicts(items)
+    payloads: list[dict[str, Any]] = []
+    for row in rows:
+        data = dict(row)
+        order_id = int(data["id"])
+        data["items"] = items_by_order.get(order_id, [])
+        data["receipts"] = []
+        payloads.append(_finalize_order_dict(data))
+    if include_receipts:
+        _attach_receipts_bulk(payloads)
+    return payloads
 
 
 def _attach_receipts_bulk(orders: list[dict[str, Any]]) -> None:
@@ -585,6 +625,8 @@ def _filter_orders(
     status: str = "",
     search: str = "",
     fulfillment: str = "",
+    limit: int | None = None,
+    include_receipts: bool = False,
 ) -> list[dict[str, Any]]:
     """نفس منطق `/transactions` في تطبيق الويب."""
     from app import order_query
@@ -618,9 +660,8 @@ def _filter_orders(
         )
         params.extend([like, like, like, like, like])
     where = " AND ".join(conditions)
-    orders = [_order_payload(row, with_receipts=False) for row in order_query(where, tuple(params))]
-    _attach_receipts_bulk(orders)
-    return orders
+    rows = order_query(where, tuple(params), limit=limit)
+    return _orders_payload_bulk(rows, include_receipts=include_receipts)
 
 
 # ---------------------------------------------------------------------------
@@ -774,7 +815,7 @@ def api_dashboard() -> Any:
             (company_id, first_day),
         ).fetchone()["total"],
     }
-    latest = [_order_payload(row) for row in order_query()[:8]]
+    latest = _orders_payload_bulk(order_query(limit=8), include_receipts=True)
     settings = _settings_map()
     return jsonify(
         {
@@ -800,13 +841,14 @@ def api_orders() -> Any:
     to_date = request.args.get("to", "").strip()
     status = request.args.get("status", "").strip()
     search = request.args.get("q", "").strip()
-    orders = _filter_orders(from_date, to_date, status, search)
-    limit = request.args.get("limit", "").strip()
-    if limit:
+    limit_raw = request.args.get("limit", "").strip()
+    limit: int | None = None
+    if limit_raw:
         try:
-            orders = orders[: max(1, min(int(limit), 3000))]
+            limit = max(1, min(int(limit_raw), 3000))
         except ValueError:
-            pass
+            limit = None
+    orders = _filter_orders(from_date, to_date, status, search, limit=limit)
     return jsonify({"ok": True, "orders": orders, "count": len(orders)})
 
 
@@ -2604,7 +2646,7 @@ def api_report_export() -> Any:
 
     from flask import Response
 
-    from app import get_setting, order_items, safe_date
+    from app import get_setting, safe_date
     from report_exports import build_pdf, build_table_csv, build_xlsx
 
     fmt = request.args.get("format", "pdf").strip().lower()
@@ -2621,7 +2663,8 @@ def api_report_export() -> Any:
         fulfillment = "all"
     search = request.args.get("q", "").strip()
     orders = _filter_orders(from_date, to_date, status, search, fulfillment)
-    items_by_order = {int(order["id"]): _rows_to_dicts(order_items(int(order["id"]))) for order in orders}
+    # البنود مبنية مسبقاً ضمن حمولة كل طلب (استعلامات دفعة واحدة بدل استعلام لكل طلب).
+    items_by_order = {int(order["id"]): order.get("items") or [] for order in orders}
     from app import department_summary
 
     order_ids = [int(order["id"]) for order in orders]
