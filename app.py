@@ -2648,7 +2648,9 @@ def reports() -> Any:
 
 
 @app.route("/reports/export")
-@app.route("/reports/export.csv")
+# مسار قديم للتوافق فقط: باسم endpoint مستقل حتى يبني url_for('report_export') رابط /reports/export
+# (بدون .csv) وإلا انقلب تصدير PDF وExcel إلى CSV لأن الشرط أدناه يفرض csv عند المسار المنتهي بـ .csv.
+@app.route("/reports/export.csv", endpoint="report_export_csv")
 @login_required
 def report_export() -> Any:
     from report_exports import build_pdf, build_xlsx
